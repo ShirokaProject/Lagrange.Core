@@ -16,6 +16,8 @@ public class BotFileEntry : IBotFSEntry
 
     public ulong FileSize { get; }
 
+    public uint BusId { get; internal init; }
+
     public long ExpireTime { get; }
 
     public long ModifiedTime { get; }

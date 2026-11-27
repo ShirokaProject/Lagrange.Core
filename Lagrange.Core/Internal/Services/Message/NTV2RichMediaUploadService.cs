@@ -41,6 +41,19 @@ file class Common
 
     public const uint VideoThumbnailType = 100;
 
+    public static ExtBizInfo VideoUploadExt(VideoEntity entity) => entity.IsBubble
+        ? new ExtBizInfo
+        {
+            Bubble = new BubbleExtBizInfo { VideoType = "video_longwatermelon" },
+            BusiType = 1
+        }
+        : new ExtBizInfo
+        {
+            Pic = new PicExtBizInfo { BizType = 0, TextSummary = "" },
+            Video = new VideoExtBizInfo { BytesPbReserve = [0x80, 0x01, 0x00] },
+            Ptt = new PttExtBizInfo { BytesReserve = [], BytesPbReserve = [], BytesGeneralFlags = [] }
+        };
+
     public static NTV2RichMediaHighwayExt? GenerateVideoThumbnailExt(UploadResp upload)
     {
         var subFileInfo = upload.SubFileInfos?.FirstOrDefault(file => file.SubType == VideoThumbnailType)
@@ -209,20 +222,19 @@ internal class VideoUploadService : OidbService<VideoUploadEventReq, VideoUpload
     
     protected override Task<NTV2RichMediaReq> ProcessRequest(VideoUploadEventReq request, BotContext context)
     {
-        var ext = new ExtBizInfo
-        {
-            Pic = new PicExtBizInfo { BizType = 0, TextSummary = "" },
-            Video = new VideoExtBizInfo { BytesPbReserve = [0x80, 0x01, 0x00] },
-            Ptt = new PttExtBizInfo { BytesReserve = [], BytesPbReserve = [], BytesGeneralFlags = [] }
-        };
         var entity = (VideoEntity)request.Entity;
+        var ext = Common.VideoUploadExt(entity);
         ArgumentNullException.ThrowIfNull(entity.ThumbnailEntity);
         return Task.FromResult(NTV2RichMedia.BuildUploadReq(request.Message, request.Entity, ext, (Common.VideoThumbnailType, entity.ThumbnailEntity)));
     }
 
     protected override Task<VideoUploadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
     {
-        return Task.FromResult(new VideoUploadEventResp(response.Upload.MsgInfo, response.Upload.CompatQMsg, response.Upload.UKey, Common.GenerateVideoThumbnailExt(response.Upload)));
+        var upload = Common.RequireImageUpload(response);
+        return Task.FromResult(new VideoUploadEventResp(upload.MsgInfo, upload.CompatQMsg, upload.UKey, Common.GenerateVideoThumbnailExt(upload))
+        {
+            MsgInfoPayload = upload.MsgInfoPayload
+        });
     }
 }
 
@@ -236,19 +248,18 @@ internal class VideoGroupUploadService : OidbService<VideoGroupUploadEventReq, V
     
     protected override Task<NTV2RichMediaReq> ProcessRequest(VideoGroupUploadEventReq request, BotContext context)
     {
-        var ext = new ExtBizInfo
-        {
-            Pic = new PicExtBizInfo { BizType = 0, TextSummary = "" },
-            Video = new VideoExtBizInfo { BytesPbReserve = [0x80, 0x01, 0x00] },
-            Ptt = new PttExtBizInfo { BytesReserve = [], BytesPbReserve = [], BytesGeneralFlags = [] }
-        };
         var entity = (VideoEntity)request.Entity;
+        var ext = Common.VideoUploadExt(entity);
         ArgumentNullException.ThrowIfNull(entity.ThumbnailEntity);
         return Task.FromResult(NTV2RichMedia.BuildUploadReq(request.Message, request.Entity, ext, (Common.VideoThumbnailType, entity.ThumbnailEntity)));
     }
 
     protected override Task<VideoGroupUploadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
     {
-        return Task.FromResult(new VideoGroupUploadEventResp(response.Upload.MsgInfo, response.Upload.CompatQMsg, response.Upload.UKey, Common.GenerateVideoThumbnailExt(response.Upload)));
+        var upload = Common.RequireImageUpload(response);
+        return Task.FromResult(new VideoGroupUploadEventResp(upload.MsgInfo, upload.CompatQMsg, upload.UKey, Common.GenerateVideoThumbnailExt(upload))
+        {
+            MsgInfoPayload = upload.MsgInfoPayload
+        });
     }
 }

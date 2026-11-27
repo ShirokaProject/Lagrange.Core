@@ -18,6 +18,10 @@ public class VideoEntity : RichMediaEntityBase
 
     public uint VideoLength { get; init; }
 
+    public bool IsBubble { get; init; }
+
+    private ReadOnlyMemory<byte> _msgInfoPayload;
+
     internal Lazy<Stream>? ThumbnailStream { get; }
 
     internal ImageEntity? ThumbnailEntity { get; private set; }
@@ -46,6 +50,7 @@ public class VideoEntity : RichMediaEntityBase
                 : await context.EventContext.SendEvent<VideoUploadEventResp>(new VideoUploadEventReq(message, this));
             _compat = result.Compat;
             MsgInfo = result.Info;
+            _msgInfoPayload = result.MsgInfoPayload;
 
             if (!string.IsNullOrEmpty(result.UKey))
             {
@@ -81,49 +86,32 @@ public class VideoEntity : RichMediaEntityBase
 
     internal override Elem[] Build()
     {
-        if (_compat is { Length: > 0 })
+        var element = new Elem
         {
-            return
-            [
-                new Elem { VideoFile = ProtoHelper.Deserialize<VideoFile>(_compat) },
-                new Elem()
-                {
-                    CommonElem = new CommonElem
-                    {
-                        ServiceType = 48,
-                        PbElem = ProtoHelper.Serialize(MsgInfo ?? throw new ArgumentNullException(nameof(MsgInfo))),
-                        BusinessType = IsGroup ? 21u : 11u,
-                    }
-                }
-            ];
-        }
-        else
-        {
-            return
-            [
-                new Elem()
-                {
-                    CommonElem = new CommonElem
-                    {
-                        ServiceType = 48,
-                        PbElem = ProtoHelper.Serialize(MsgInfo ?? throw new ArgumentNullException(nameof(MsgInfo))),
-                        BusinessType = IsGroup ? 21u : 11u,
-                    }
-                }
-            ];
-        }
+            CommonElem = new CommonElem
+            {
+                ServiceType = 48,
+                PbElem = IsBubble && !_msgInfoPayload.IsEmpty
+                    ? _msgInfoPayload
+                    : ProtoHelper.Serialize(MsgInfo ?? throw new ArgumentNullException(nameof(MsgInfo))),
+                BusinessType = IsBubble ? (IsGroup ? 24u : 14u) : (IsGroup ? 21u : 11u)
+            }
+        };
+        return !IsBubble && _compat is { Length: > 0 }
+            ? [new Elem { VideoFile = ProtoHelper.Deserialize<VideoFile>(_compat) }, element]
+            : [element];
     }
 
     internal override IMessageEntity? Parse(List<Elem> elements, Elem target)
     {
-        if (target.CommonElem is { BusinessType: 11 or 21 } commonElem)
+        if (target.CommonElem is { ServiceType: 48, BusinessType: 11 or 14 or 21 or 24 } commonElem)
         {
             var msgInfo = ProtoHelper.Deserialize<MsgInfo>(commonElem.PbElem.Span);
-            var videoInfo = msgInfo.MsgInfoBody[0].Index.Info;
-            var thumbnailInfo = msgInfo.MsgInfoBody[1].Index.Info;
+            if (msgInfo.MsgInfoBody.FirstOrDefault()?.Index?.Info is not { } videoInfo) return null;
             return new VideoEntity
             {
                 MsgInfo = msgInfo,
+                IsBubble = commonElem.BusinessType is 14 or 24,
                 VideoSize = new Vector2(videoInfo.Width, videoInfo.Height),
                 VideoLength = videoInfo.Time
             };

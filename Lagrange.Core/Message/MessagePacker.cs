@@ -17,7 +17,10 @@ internal class MessagePacker(BotContext context)
 
     internal Task<BotMessage> ParsePushAsync(CommonMessage msg) => ParseCoreAsync(msg, allowPartialMedia: true);
 
-    private async Task<BotMessage> ParseCoreAsync(CommonMessage msg, bool allowPartialMedia)
+    internal Task<BotMessage> ParsePrivateHistoryAsync(CommonMessage msg) =>
+        ParseCoreAsync(msg, allowPartialMedia: false, expandForwards: false);
+
+    private async Task<BotMessage> ParseCoreAsync(CommonMessage msg, bool allowPartialMedia, bool expandForwards = true)
     {
         var contentHead = msg.ContentHead;
         var routingHead = msg.RoutingHead;
@@ -83,7 +86,11 @@ internal class MessagePacker(BotContext context)
         else
         {
             foreach (var entity in message.Entities)
+            {
+                // History carries the card ID, and callers can request its contents separately.
+                if (!expandForwards && entity is MultiMsgEntity) continue;
                 await entity.Postprocess(context, message);
+            }
         }
 
         return message;

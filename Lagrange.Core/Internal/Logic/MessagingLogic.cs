@@ -27,19 +27,19 @@ internal class MessagingLogic(BotContext context) : ILogic
 
     public async Task<List<BotMessage>> GetRoamMessage(long peerUin, uint time, uint count)
     {
-        string peerUid = context.CacheContext.ResolveCachedUid(peerUin) ?? throw new InvalidTargetException(peerUin);
+        var peerUid = (await ResolvePrivateMessageContact(peerUin)).Uid;
         var result = await context.EventContext.SendEvent<GetRoamMessageEventResp>(new GetRoamMessageEventReq(peerUid, time, count));
         var messages = new List<BotMessage>(result.Chains.Count);
-        foreach (var chain in result.Chains) messages.Add(await Parse(chain));
+        foreach (var chain in result.Chains) messages.Add(await _packer.ParsePrivateHistoryAsync(chain));
         return messages;
     }
 
     public async Task<List<BotMessage>> GetC2CMessage(long peerUin, ulong startSequence, ulong endSequence)
     {
-        string peerUid = context.CacheContext.ResolveCachedUid(peerUin) ?? throw new InvalidTargetException(peerUin);
+        var peerUid = (await ResolvePrivateMessageContact(peerUin)).Uid;
         var result = await context.EventContext.SendEvent<GetC2CMessageEventResp>(new GetC2CMessageEventReq(peerUid, startSequence, endSequence));
         var messages = new List<BotMessage>(result.Chains.Count);
-        foreach (var chain in result.Chains) messages.Add(await Parse(chain));
+        foreach (var chain in result.Chains) messages.Add(await _packer.ParsePrivateHistoryAsync(chain));
         return messages;
     }
 

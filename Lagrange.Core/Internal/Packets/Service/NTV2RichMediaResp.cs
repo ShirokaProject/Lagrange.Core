@@ -1,3 +1,4 @@
+using Lagrange.Core.Utility;
 using Lagrange.Proto;
 
 namespace Lagrange.Core.Internal.Packets.Service;
@@ -110,7 +111,21 @@ internal partial class UploadResp
     
     [ProtoMember(5)] public ulong MsgSeq { get; set; }
     
-    [ProtoMember(6)] public MsgInfo MsgInfo { get; set; }
+    private MsgInfo? _msgInfo;
+    private ReadOnlyMemory<byte> _msgInfoPayload;
+
+    [ProtoMember(6)]
+    public ReadOnlyMemory<byte> MsgInfoPayload
+    {
+        get => _msgInfoPayload;
+        set { _msgInfoPayload = value; _msgInfo = null; }
+    }
+
+    public MsgInfo MsgInfo
+    {
+        get => _msgInfo ??= ProtoHelper.Deserialize<MsgInfo>(_msgInfoPayload.Span);
+        set { _msgInfo = value; _msgInfoPayload = ProtoHelper.Serialize(value); }
+    }
     
     [ProtoMember(7)] public List<RichMediaStorageTransInfo> Ext { get; set; }
     

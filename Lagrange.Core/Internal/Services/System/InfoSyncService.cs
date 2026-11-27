@@ -30,7 +30,7 @@ internal class InfoSyncService : BaseService<InfoSyncEventReq, InfoSyncEventResp
                 Guid = Convert.ToHexString(context.Keystore.Guid),
                 KickPC = 0,
                 BuildVer = context.AppInfo.CurrentVersion,
-                IsFirstRegisterProxyOnline = 1,
+                IsFirstRegisterProxyOnline = input.Refresh ? 0u : 1u,
                 LocaleId = 2052,
                 DeviceInfo = new DeviceInfo
                 {

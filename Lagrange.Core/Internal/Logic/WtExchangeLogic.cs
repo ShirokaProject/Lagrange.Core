@@ -437,6 +437,7 @@ internal class WtExchangeLogic : ILogic, IDisposable
     {
         try
         {
+            _context.SetOnlineDevices(null);
             var infoSync = await _context.EventContext.SendEvent<InfoSyncEventResp>(new InfoSyncEventReq());
             if (infoSync.Message == "register success")
             {

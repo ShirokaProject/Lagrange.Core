@@ -1,5 +1,7 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using Lagrange.Core.Common;
+using Lagrange.Core.Common.Entity;
+using Lagrange.Core.Internal.Events.System;
 using Lagrange.Core.Events;
 using Lagrange.Core.Events.EventArgs;
 using Lagrange.Core.Internal.Context;
@@ -51,6 +53,66 @@ public class BotContext : IDisposable, IAsyncDisposable
     
     internal HighwayContext HighwayContext { get; }
     internal FlashTransferContext FlashTransferContext { get; }
+
+    private readonly object _onlineDeviceGate = new();
+    private IReadOnlyList<BotOnlineDevice>? _onlineDevices;
+    private TaskCompletionSource<IReadOnlyList<BotOnlineDevice>> _nextOnlineDevices =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Task<IReadOnlyList<BotOnlineDevice>>? _onlineDeviceRefresh;
+
+    internal void SetOnlineDevices(IReadOnlyList<BotOnlineDevice>? devices)
+    {
+        lock (_onlineDeviceGate)
+        {
+            _onlineDevices = devices;
+            if (devices is null) return;
+
+            _nextOnlineDevices.TrySetResult(devices);
+            _nextOnlineDevices = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    public Task<IReadOnlyList<BotOnlineDevice>> GetOnlineDevicesAsync(bool noCache, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsOnline) throw new InvalidOperationException("QQ is offline.");
+        lock (_onlineDeviceGate)
+        {
+            if (!noCache && _onlineDevices is { } devices)
+                return Task.FromResult(devices);
+
+            if (noCache)
+            {
+                if (_onlineDeviceRefresh is not { IsCompleted: false })
+                    _onlineDeviceRefresh = RefreshOnlineDevicesAsync(_nextOnlineDevices.Task);
+                return _onlineDeviceRefresh.WaitAsync(cancellationToken);
+            }
+
+            return _nextOnlineDevices.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+        }
+    }
+
+    private async Task<IReadOnlyList<BotOnlineDevice>> RefreshOnlineDevicesAsync(Task<IReadOnlyList<BotOnlineDevice>> next)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try
+        {
+            var result = await SendEvent<InfoSyncEventResp>(new InfoSyncEventReq(refresh: true)).AsTask()
+                .WaitAsync(timeout.Token).ConfigureAwait(false);
+            if (result.Message != "register success")
+                throw new InvalidOperationException($"QQ online device refresh failed: {result.Message}");
+            return await next.WaitAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            throw new TimeoutException("QQ did not return a fresh online device list.");
+        }
+    }
+
+    public Task<bool> UploadFlashFileContentAsync(string uploadKey, Stream stream, Func<long, Task>? onProgress,
+        CancellationToken cancellationToken) =>
+        RunMessageOperationAsync(() => FlashTransferContext.UploadFile(
+            uploadKey, FlashTransferContext.GeneralFileAppId, stream, onProgress), cancellationToken);
 
     private readonly AsyncLocal<CancellationToken> _messageCancellation = new();
 

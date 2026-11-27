@@ -52,6 +52,8 @@ internal abstract class VideoMediaUploadResponse(MsgInfo info, byte[] compat, st
     : ProtocolEvent
 {
     public MsgInfo Info { get; } = info;
+
+    public ReadOnlyMemory<byte> MsgInfoPayload { get; init; }
     public byte[] Compat { get; } = compat;
     public string? UKey { get; } = uKey;
     public NTV2RichMediaHighwayExt? SubExt { get; } = subExt;

@@ -18,7 +18,7 @@ internal class GetRoamMessageService : BaseService<GetRoamMessageEventReq, GetRo
             Time = input.Time,
             Random = 0,
             Count = input.Count,
-            Direction = 2
+            Direction = 1 // Search older messages from the supplied timestamp.
         };
 
         return ValueTask.FromResult(ProtoHelper.Serialize(packet));

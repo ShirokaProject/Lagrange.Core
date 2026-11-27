@@ -1,4 +1,5 @@
 using Lagrange.Core.Common;
+using Lagrange.Core.Exceptions;
 using Lagrange.Core.Internal.Events.Message;
 using Lagrange.Core.Internal.Packets.Service;
 using Lagrange.Core.Services;
@@ -8,6 +9,18 @@ namespace Lagrange.Core.Internal.Services.Message;
 file static class Common
 {
     public static string ParseUrl(this NTV2RichMediaResp resp) => $"https://{resp.Download.Info.Domain}{resp.Download.Info.UrlPath}{resp.Download.RKeyParam}";
+
+    public static string ParseVideoUrl(this NTV2RichMediaResp response)
+    {
+        if (response.RespHead is { RetCode: not 0 } status)
+            throw new OperationException(unchecked((int)status.RetCode), status.Message);
+        if (response.Download?.Info is not { Domain.Length: > 0, UrlPath.Length: > 0 })
+            throw new InvalidDataException("QQ 未返回视频下载地址。");
+        var url = response.ParseUrl();
+        if (!Uri.TryCreate(url, UriKind.Absolute, out _))
+            throw new InvalidDataException("QQ 返回的视频下载地址无效。");
+        return url;
+    }
 }
 
 [Service("OidbSvcTrpcTcp.0x11c5_200")]
@@ -101,7 +114,7 @@ internal class VideoDownloadService : OidbService<VideoDownloadEventReq, VideoDo
 
     protected override Task<VideoDownloadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
     {
-        return Task.FromResult(new VideoDownloadEventResp(response.ParseUrl()));
+        return Task.FromResult(new VideoDownloadEventResp(response.ParseVideoUrl()));
     }
 }
 
@@ -120,6 +133,6 @@ internal class VideoGroupDownloadService : OidbService<VideoGroupDownloadEventRe
 
     protected override Task<VideoGroupDownloadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
     {
-        return Task.FromResult(new VideoGroupDownloadEventResp(response.ParseUrl()));
+        return Task.FromResult(new VideoGroupDownloadEventResp(response.ParseVideoUrl()));
     }
 }

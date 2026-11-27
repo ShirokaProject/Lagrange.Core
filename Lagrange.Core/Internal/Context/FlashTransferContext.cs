@@ -39,10 +39,12 @@ public sealed class FlashTransferContext : IDisposable
         _uploads = new SemaphoreSlim(concurrent, concurrent);
     }
 
-    public Task<bool> UploadFile(string uKey, uint appId, Stream bodyStream) =>
-        _lifetime.RunAsync(token => UploadFileAsync(uKey, appId, bodyStream, token), _context.MessageOperationCancellation);
+    internal const uint GeneralFileAppId = 14901;
 
-    private async Task<bool> UploadFileAsync(string uKey, uint appId, Stream bodyStream, CancellationToken stopping)
+    public Task<bool> UploadFile(string uKey, uint appId, Stream bodyStream, Func<long, Task>? onProgress = null) =>
+        _lifetime.RunAsync(token => UploadFileAsync(uKey, appId, bodyStream, onProgress, token), _context.MessageOperationCancellation);
+
+    private async Task<bool> UploadFileAsync(string uKey, uint appId, Stream bodyStream, Func<long, Task>? onProgress, CancellationToken stopping)
     {
         var fileSize = bodyStream.Length;
         if (fileSize == 0) return true;
@@ -58,7 +60,7 @@ public sealed class FlashTransferContext : IDisposable
             var buffer = ArrayPool<byte>.Shared.Rent(ChunkSize);
             try
             {
-                var states = await BuildSha1StatesAsync(bodyStream, fileSize, buffer, token).ConfigureAwait(false);
+                var states = await BuildSha1StatesAsync(bodyStream, fileSize, buffer, appId == GeneralFileAppId, token).ConfigureAwait(false);
                 var writer = new ArrayBufferWriter<byte>(ChunkSize);
                 var body = new FlashTransferUploadBody { FieId1 = [], UKey = uKey, Sha1StateV = states };
                 var request = new FlashTransferUploadReq { AppId = appId, FileId3 = 2, Body = body };
@@ -76,6 +78,7 @@ public sealed class FlashTransferContext : IDisposable
                     if (!await UploadChunkAsync(appId, offset, writer.WrittenMemory, token).ConfigureAwait(false))
                         return false;
                     offset += length;
+                    if (onProgress is not null) await onProgress(offset).ConfigureAwait(false);
                 }
                 return true;
             }
@@ -91,9 +94,11 @@ public sealed class FlashTransferContext : IDisposable
     }
 
     private static async Task<FlashTransferSha1StateV> BuildSha1StatesAsync(
-        Stream stream, long size, byte[] buffer, CancellationToken token)
+        Stream stream, long size, byte[] buffer, bool finalizedPrefixes, CancellationToken token)
     {
-        var sha1 = new Sha1Stream();
+        var sha1 = finalizedPrefixes ? null : new Sha1Stream();
+        // General files use finalized prefix digests, while video uses intermediate SHA-1 states.
+        using var prefix = finalizedPrefixes ? IncrementalHash.CreateHash(HashAlgorithmName.SHA1) : null;
         var states = new FlashTransferSha1StateV { State = [] };
         stream.Position = 0;
         try
@@ -102,13 +107,20 @@ public sealed class FlashTransferContext : IDisposable
             {
                 int length = (int)Math.Min(ChunkSize, remaining);
                 await stream.ReadExactlyAsync(buffer.AsMemory(0, length), token).ConfigureAwait(false);
-                sha1.Update(buffer, length);
                 remaining -= length;
-
-                var digest = new byte[Sha1Stream.Sha1DigestSize];
-                if (remaining == 0) sha1.Final(digest);
-                else sha1.Hash(digest, false);
-                states.State.Add(digest);
+                if (prefix is not null)
+                {
+                    prefix.AppendData(buffer.AsSpan(0, length));
+                    states.State.Add(prefix.GetCurrentHash());
+                }
+                else
+                {
+                    sha1!.Update(buffer, length);
+                    var digest = new byte[Sha1Stream.Sha1DigestSize];
+                    if (remaining == 0) sha1.Final(digest);
+                    else sha1.Hash(digest, false);
+                    states.State.Add(digest);
+                }
             }
             return states;
         }

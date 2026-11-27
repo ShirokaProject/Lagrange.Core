@@ -14,6 +14,10 @@ public class ReplyEntity : IMessageEntity
 
     internal List<Elem> Elems { get; private init; } = [];
 
+    public string QuotedText => string.Concat(Elems.Select(element => element.Text?.TextMsg));
+
+    private Elem? _original;
+
     private long SourceUin { get; set; } // only for storage, not used in protocol
 
     public ReplyEntity(BotMessage source)
@@ -40,6 +44,7 @@ public class ReplyEntity : IMessageEntity
 
     Elem[] IMessageEntity.Build()
     {
+        if (_original is { } element) return [element];
         if (Source == null) return [];
 
         var srcMsg = new Elem
@@ -81,6 +86,7 @@ public class ReplyEntity : IMessageEntity
 
             return new ReplyEntity
             {
+                _original = target,
                 SrcUid = resvAttr.SourceMsgId,
                 SrcSequence = srcMsg.OrigSeqs[0],
                 Elems = (srcMsg.Elems ?? []).Select(x => ProtoHelper.Deserialize<Elem>(x.Span)).ToList(),

@@ -14,7 +14,9 @@ public class MarketFaceEntity : IMessageEntity
 
     public string Url => $"https://gxh.vip.qq.com/club/item/parcel/item/{EmojiId[..2]}/{EmojiId}/raw300.gif";
 
-    Elem[] IMessageEntity.Build() => throw new NotSupportedException();
+    private Elem? _original;
+
+    Elem[] IMessageEntity.Build() => _original is { } element ? [element] : throw new NotSupportedException();
 
     IMessageEntity? IMessageEntity.Parse(List<Elem> elements, Elem target)
     {
@@ -22,6 +24,7 @@ public class MarketFaceEntity : IMessageEntity
 
         return new MarketFaceEntity
         {
+            _original = target,
             EmojiPackageId = (int)face.TabId,
             EmojiId = Convert.ToHexString(face.FaceId).ToLowerInvariant(),
             Key = face.Key,

@@ -111,7 +111,7 @@ internal class GroupFSViewService : BaseService<GroupFSViewEventReq, GroupFSView
             (long)file.UploaderUin,
             file.UploadTime,
             file.DownloadTimes
-        );
+        ) { BusId = file.BusId };
     }
 
     private static BotFolderEntry CreateFolderEntry(Lagrange.Core.Internal.Packets.Message.FolderInfo folder)

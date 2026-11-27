@@ -15,6 +15,8 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
 {
     public List<BotMessage> Messages { get; } = [];
     
+    private Elem? _originalCard;
+
     public string? ResId { get; private set; } = resId;
     
     public MultiMsgEntity(List<BotMessage> messages) : this(default(string))
@@ -93,6 +95,7 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
 
     Elem[] IMessageEntity.Build()
     {
+        if (_originalCard is { } card) return [card];
         if (string.IsNullOrEmpty(ResId)) return [];
         
         int count = Math.Clamp(Messages.Count, 0, 4);
@@ -155,7 +158,7 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
             
             var doc = new XmlDocument();
             doc.Load(xmlReader);
-            return new MultiMsgEntity(doc["msg"]?.Attributes["m_resid"]?.Value ?? string.Empty);
+            return new MultiMsgEntity(doc["msg"]?.Attributes["m_resid"]?.Value ?? string.Empty) { _originalCard = target };
         }
 
         return null;

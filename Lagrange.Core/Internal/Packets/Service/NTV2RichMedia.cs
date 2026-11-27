@@ -61,6 +61,7 @@ internal static class NTV2RichMedia
         {
             ImageEntity => (2u, 1u),
             RecordEntity => (2u, 3u),
+            VideoEntity { IsBubble: true } => (2u, 5u),
             VideoEntity => (2u, 2u),
             _ => throw new ArgumentOutOfRangeException(nameof(entity))
         };
@@ -158,7 +159,7 @@ internal static class NTV2RichMedia
             }
             case VideoEntity video:
             {
-                info.Type = new FileType { Type = 2 };
+                info.Type = new FileType { Type = video.IsBubble ? 5u : 2u };
                 info.Width = (uint)video.VideoSize.X;
                 info.Height = (uint)video.VideoSize.Y;
                 info.Time = video.VideoLength;

@@ -260,11 +260,21 @@ internal class OperationLogic(BotContext context) : ILogic
 
         var friend = await context.CacheContext.ResolveFriend(targetUin) ?? throw new InvalidTargetException(targetUin);
 
-        var buffer = ArrayPool<byte>.Shared.Rent(10002432);
-        int payload = await fileStream.ReadAsync(buffer.AsMemory(0, 10002432));
-        var md510m = MD5.HashData(buffer[..payload]);
-        ArrayPool<byte>.Shared.Return(buffer);
-        fileStream.Seek(0, SeekOrigin.Begin);
+        const int prefixLength = 10_002_432;
+        int payload = (int)Math.Min(fileStream.Length, prefixLength);
+        var buffer = ArrayPool<byte>.Shared.Rent(payload);
+        byte[] md510m;
+        try
+        {
+            fileStream.Position = 0;
+            await fileStream.ReadExactlyAsync(buffer.AsMemory(0, payload), context.MessageOperationCancellation);
+            md510m = MD5.HashData(buffer.AsSpan(0, payload));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+        fileStream.Position = 0;
 
         var request = new FileUploadEventReq(friend.Uid, fileStream, fileName, md510m);
         var result = await context.EventContext.SendEvent<FileUploadEventResp>(request);
@@ -319,7 +329,7 @@ internal class OperationLogic(BotContext context) : ILogic
         var sendResult = await context.EventContext.SendEvent<SendMessageEventResp>(new SendFriendFileEventReq(friend, request, result, sequence, random));
         if (sendResult.Result != 0) throw new OperationException(sendResult.Result);
 
-        return (sequence, sendResult.SendTime, result.FileId);
+        return (sendResult.Sequence == 0 ? sequence : sendResult.Sequence, sendResult.SendTime, result.FileId);
     }
 
     private static string ResolveFileName(Stream fileStream, string? fileName)

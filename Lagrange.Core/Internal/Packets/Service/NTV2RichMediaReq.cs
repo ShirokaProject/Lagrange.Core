@@ -253,7 +253,15 @@ internal partial class ExtBizInfo
 
     [ProtoMember(3)] public PttExtBizInfo Ptt { get; set; }
 
+    [ProtoMember(4)] public BubbleExtBizInfo Bubble { get; set; }
+
     [ProtoMember(10)] public uint BusiType { get; set; }
+}
+
+[ProtoPackable]
+internal partial class BubbleExtBizInfo
+{
+    [ProtoMember(1)] public string VideoType { get; set; }
 }
 
 [ProtoPackable]
