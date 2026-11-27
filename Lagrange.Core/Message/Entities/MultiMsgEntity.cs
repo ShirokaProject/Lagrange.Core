@@ -26,6 +26,11 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
     
     public MultiMsgEntity() : this(default(string)) { }
 
+    internal MultiMsgEntity SnapshotWithoutMessages() =>
+        Messages.Count == 0 || string.IsNullOrEmpty(ResId)
+            ? this
+            : new MultiMsgEntity(ResId) { _originalCard = _originalCard ?? ((IMessageEntity)this).Build()[0] };
+
     public async Task Preprocess(BotContext context, BotMessage message)
     {
         if (!string.IsNullOrEmpty(ResId)) return;

@@ -15,9 +15,12 @@ internal sealed class HighwayContext : IDisposable
     private const string Tag = nameof(HighwayContext);
     private const int Attempts = 3;
     private const int FrameOverhead = 10;
+    private static readonly TimeSpan FastFailoverTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(45);
+    private static readonly long EndpointCooldownTicks = 60 * Stopwatch.Frequency;
     private readonly HttpClient _client = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10) })
     {
-        Timeout = TimeSpan.FromSeconds(45),
+        Timeout = RequestTimeout,
         MaxResponseContentBufferSize = 1024 * 1024
     };
 
@@ -32,10 +35,55 @@ internal sealed class HighwayContext : IDisposable
 
     private sealed class UploadSession(byte[] ticket, string[] urls, DateTimeOffset expires)
     {
+        private readonly object _routingLock = new();
+        private readonly long[] _retryAfter = new long[urls.Length];
+        private int _preferredEndpoint;
+
         internal byte[] Ticket { get; } = ticket;
         internal string[] Urls { get; } = urls;
         internal DateTimeOffset Expires { get; } = expires;
-        internal int PreferredEndpoint;
+
+        internal (int Endpoint, bool HasAlternative, long RetryAfter) SelectEndpoint(int start = -1)
+        {
+            lock (_routingLock)
+            {
+                if (start < 0) start = _preferredEndpoint;
+                var now = Stopwatch.GetTimestamp();
+                var ready = -1;
+                var earliest = start;
+                for (var offset = 0; offset < _retryAfter.Length; offset++)
+                {
+                    var endpoint = (start + offset) % _retryAfter.Length;
+                    if (_retryAfter[endpoint] <= now)
+                    {
+                        if (ready >= 0) return (ready, true, _retryAfter[ready]);
+                        ready = endpoint;
+                    }
+                    if (_retryAfter[endpoint] < _retryAfter[earliest]) earliest = endpoint;
+                }
+
+                // If every endpoint is cooling down, try the one closest to recovery.
+                var chosen = ready >= 0 ? ready : earliest;
+                return (chosen, false, _retryAfter[chosen]);
+            }
+        }
+
+        internal void CoolDown(int endpoint)
+        {
+            lock (_routingLock)
+                _retryAfter[endpoint] = Stopwatch.GetTimestamp() + EndpointCooldownTicks;
+        }
+
+        internal void Acknowledge(int endpoint, long priorRetryAfter)
+        {
+            lock (_routingLock)
+            {
+                // A concurrent failure may have put this endpoint back into cooldown.
+                if (_retryAfter[endpoint] != priorRetryAfter) return;
+                _retryAfter[endpoint] = 0;
+                _preferredEndpoint = endpoint;
+            }
+        }
     }
 
     public HighwayContext(BotContext context)
@@ -65,7 +113,7 @@ internal sealed class HighwayContext : IDisposable
         try
         {
             var session = await GetSessionAsync(token).ConfigureAwait(false);
-            var endpoint = Volatile.Read(ref session.PreferredEndpoint);
+            var endpoint = session.SelectEndpoint().Endpoint;
             var fileSize = stream.Length;
             var authority = new Uri($"http://{session.Urls[endpoint]}").Authority;
             _context.LogDebug(Tag, "trace={0} upload start command={1} bytes={2} endpoint={3} setup_ms={4:F0}",
@@ -88,7 +136,6 @@ internal sealed class HighwayContext : IDisposable
                         return false;
                     offset += length;
                 }
-                Volatile.Write(ref session.PreferredEndpoint, endpoint);
                 _context.LogDebug(Tag, "trace={0} upload complete command={1} bytes={2} elapsed_ms={3:F0}",
                     trace, commandId, fileSize, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
                 return true;
@@ -173,10 +220,15 @@ internal sealed class HighwayContext : IDisposable
         BinaryPrimitives.WriteUInt32BigEndian(prefix.AsSpan(5), (uint)block.Length);
         header.Span.CopyTo(prefix.AsSpan(9));
 
+        var route = session.SelectEndpoint(endpoint);
         for (var attempt = 1; ; attempt++)
         {
             token.ThrowIfCancellationRequested();
-            var target = new Uri($"http://{session.Urls[endpoint]}");
+            var target = new Uri($"http://{session.Urls[route.Endpoint]}");
+            var fastFailover = commandId is 1003 or 1004 && route.HasAlternative && attempt < Attempts;
+            using var deadline = fastFailover ? CancellationTokenSource.CreateLinkedTokenSource(token) : null;
+            deadline?.CancelAfter(FastFailoverTimeout);
+            var attemptToken = deadline?.Token ?? token;
             var started = Stopwatch.GetTimestamp();
             try
             {
@@ -187,12 +239,16 @@ internal sealed class HighwayContext : IDisposable
                 request.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
                 request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2)");
                 request.Headers.ConnectionClose = attempt > 1 || offset + block.Length == fileSize;
-                using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
+                using var response = await _client.SendAsync(request, attemptToken).ConfigureAwait(false);
                 response.EnsureSuccessStatusCode();
-                var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+                var bytes = await response.Content.ReadAsByteArrayAsync(attemptToken).ConfigureAwait(false);
                 var result = ParseResponse(bytes);
                 var segmentCode = result.MsgSegHead?.RetCode ?? 0;
-                if (result.ErrorCode == 0 && segmentCode == 0) return endpoint;
+                if (result.ErrorCode == 0 && segmentCode == 0)
+                {
+                    session.Acknowledge(route.Endpoint, route.RetryAfter);
+                    return route.Endpoint;
+                }
 
                 _context.LogWarning(Tag, "trace={0} Highway rejected command {1} at offset {2}: {3}/{4} endpoint={5}",
                     null, trace, commandId, offset, result.ErrorCode, segmentCode, target.Authority);
@@ -205,6 +261,7 @@ internal sealed class HighwayContext : IDisposable
                     ex is HttpRequestException { StatusCode: null or HttpStatusCode.RequestTimeout
                         or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway
                         or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout };
+                if (transient) session.CoolDown(route.Endpoint);
                 if (!transient || attempt == Attempts)
                 {
                     _context.LogError(Tag,
@@ -213,13 +270,14 @@ internal sealed class HighwayContext : IDisposable
                         Stopwatch.GetElapsedTime(started).TotalMilliseconds, ex.GetType().Name);
                     return -1;
                 }
-                var nextEndpoint = (endpoint + 1) % session.Urls.Length;
+                var nextRoute = session.SelectEndpoint((route.Endpoint + 1) % session.Urls.Length);
                 _context.LogWarning(Tag,
-                    "trace={0} Highway retry command={1} offset={2} attempt={3} endpoint={4} next={5} elapsed_ms={6:F0} error={7}",
+                    "trace={0} Highway retry command={1} offset={2} attempt={3} endpoint={4} next={5} elapsed_ms={6:F0} timeout_ms={7:F0} error={8}",
                     null, trace, commandId, offset, attempt, target.Authority,
-                    new Uri($"http://{session.Urls[nextEndpoint]}").Authority,
-                    Stopwatch.GetElapsedTime(started).TotalMilliseconds, ex.GetType().Name);
-                endpoint = nextEndpoint;
+                    new Uri($"http://{session.Urls[nextRoute.Endpoint]}").Authority,
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    (fastFailover ? FastFailoverTimeout : RequestTimeout).TotalMilliseconds, ex.GetType().Name);
+                route = nextRoute;
                 await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), token).ConfigureAwait(false);
             }
         }

@@ -327,7 +327,7 @@ internal class OperationLogic(BotContext context) : ILogic
         ulong sequence = (ulong)Random.Shared.NextInt64(10000, 99999);
         uint random = (uint)Random.Shared.Next();
         var sendResult = await context.EventContext.SendEvent<SendMessageEventResp>(new SendFriendFileEventReq(friend, request, result, sequence, random));
-        if (sendResult.Result != 0) throw new OperationException(sendResult.Result);
+        if (sendResult.Result != 0) throw new OperationException(sendResult.Result, sendResult.ErrMsg);
 
         return (sendResult.Sequence == 0 ? sequence : sendResult.Sequence, sendResult.SendTime, result.FileId);
     }

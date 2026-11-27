@@ -83,7 +83,7 @@ internal partial class LongMsgSendReq
     
     [ProtoMember(3)] public long GroupUin { get; set; }
     
-    [ProtoMember(4)] public byte[] Payload { get; set; }
+    [ProtoMember(4)] public ReadOnlyMemory<byte> Payload { get; set; }
 }
 
 [ProtoPackable]

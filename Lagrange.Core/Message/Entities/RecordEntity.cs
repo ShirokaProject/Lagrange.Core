@@ -8,8 +8,6 @@ namespace Lagrange.Core.Message.Entities;
 
 public class RecordEntity : RichMediaEntityBase
 {
-    internal override Lazy<Stream>? Stream { get; }
-    
     public uint RecordLength { get; set; }
     
     public RecordEntity() { }
@@ -31,7 +29,6 @@ public class RecordEntity : RichMediaEntityBase
                 ? await context.EventContext.SendEvent<RecordGroupUploadEventResp>(new RecordGroupUploadEventReq(message, this))
                 : await context.EventContext.SendEvent<RecordUploadEventResp>(new RecordUploadEventReq(message, this));
 
-            _compat = result.Compat;
             MsgInfo = result.Info;
 
             if (result.Ext != null)
@@ -41,7 +38,7 @@ public class RecordEntity : RichMediaEntityBase
         }  
         finally
         {
-            if (DisposeOnCompletion) await Stream.Value.DisposeAsync();
+            await DisposeSourceAsync().ConfigureAwait(false);
         }
     }
 

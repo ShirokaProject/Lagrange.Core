@@ -51,7 +51,7 @@ internal class MessagingLogic(BotContext context) : ILogic
         var result = await SubmitMessageAsync(message);
 
         if (result == null) throw new InvalidOperationException();
-        if (result.Result != 0) throw new OperationException(result.Result);
+        if (result.Result != 0) throw new OperationException(result.Result, result.ErrMsg);
 
         message.Sequence = result.Sequence;
         message.Time = result.SendTime;
@@ -79,7 +79,7 @@ internal class MessagingLogic(BotContext context) : ILogic
         var result = await SubmitMessageAsync(message);
 
         if (result == null) throw new InvalidOperationException();
-        if (result.Result != 0) throw new OperationException(result.Result);
+        if (result.Result != 0) throw new OperationException(result.Result, result.ErrMsg);
 
         message.Sequence = result.Sequence;
         message.Time = result.SendTime;
@@ -91,7 +91,18 @@ internal class MessagingLogic(BotContext context) : ILogic
     {
         var trace = System.Diagnostics.Activity.Current;
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var result = await context.EventContext.SendEvent<SendMessageEventResp>(new SendMessageEventReq(message));
+        SendMessageEventResp result;
+        try
+        {
+            result = await context.EventContext.SendEvent<SendMessageEventResp>(new SendMessageEventReq(message));
+        }
+        catch (LagrangeException ex) when (ex.InnerException is not null)
+        {
+            context.LogWarning(nameof(MessagingLogic), "trace={0} QQ send request failed elapsed_ms={1:F0}",
+                ex, trace?.TraceId.ToString() ?? "-", System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            throw;
+        }
+
         if (trace is not null)
             context.LogDebug(nameof(MessagingLogic), "trace={0} QQ send response code={1} elapsed_ms={2:F0}",
                 trace.TraceId, result?.Result, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);

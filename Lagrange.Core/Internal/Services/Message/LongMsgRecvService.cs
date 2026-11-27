@@ -59,11 +59,10 @@ internal class LongMsgRecvService : BaseService<LongMsgRecvEventReq, LongMsgRecv
         await using var src = new MemoryStream(rsp.RecvRsp.Payload);
         await using var dest = new MemoryStream();
         await using var gzip = new GZipStream(src, CompressionMode.Decompress);
-        await gzip.CopyToAsync(dest);
-        var decompressedContent = dest.ToArray();
+        await gzip.CopyToAsync(dest, context.MessageOperationCancellation);
 
         var logic = context.EventContext.GetLogic<MessagingLogic>();
-        var content = ProtoHelper.Deserialize<PbMultiMsgTransmit>(decompressedContent.AsSpan());
+        var content = ProtoHelper.Deserialize<PbMultiMsgTransmit>(dest.GetBuffer().AsSpan(0, checked((int)dest.Length)));
         var multiMsg = content.Items.First(x => x.FileName == "MultiMsg").Buffer.Msg;
         
         var messages = new List<BotMessage>(multiMsg.Count);

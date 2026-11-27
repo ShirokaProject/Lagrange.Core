@@ -9,13 +9,12 @@ namespace Lagrange.Proto.Utility;
 internal sealed class SegmentBufferWriter : IBufferWriter<byte>, IDisposable
 {
     private const int DefaultSegmentSize = 2048;
+    private const int MaxPooledSegmentSize = 64 * 1024;
     
     private int _position;
     private int _bytesWritten;
-    private int _totalSize;
     private byte[] _currentSegment;
 
-    private readonly List<byte[]> _cachedSegments = [];
     private readonly List<CompletedBuffer> _completedBuffers = [];
 
     public SegmentBufferWriter()
@@ -25,7 +24,7 @@ internal sealed class SegmentBufferWriter : IBufferWriter<byte>, IDisposable
     
     public SegmentBufferWriter(int initialSize)
     {
-        _currentSegment = ArrayPool<byte>.Shared.Rent(initialSize);
+        _currentSegment = AllocateSegment(initialSize);
     }
 
     public void Advance(int count)
@@ -50,11 +49,9 @@ internal sealed class SegmentBufferWriter : IBufferWriter<byte>, IDisposable
 
     public void Dispose()
     {
-        foreach (var buffer in _completedBuffers) buffer.Return();
-        _completedBuffers.Clear();
-        
-        foreach (var buffer in _cachedSegments) ArrayPool<byte>.Shared.Return(buffer);
-        ArrayPool<byte>.Shared.Return(_currentSegment);
+        ReleaseCompletedSegments();
+        ReturnSegment(_currentSegment);
+        _currentSegment = [];
     }
     
     public void Clear()
@@ -62,8 +59,12 @@ internal sealed class SegmentBufferWriter : IBufferWriter<byte>, IDisposable
         _position = 0;
         _bytesWritten = 0;
 
-        foreach (var buffer in _completedBuffers) _cachedSegments.Add(buffer.Buffer);
-        _completedBuffers.Clear();
+        ReleaseCompletedSegments();
+        if (_currentSegment.Length > DefaultSegmentSize)
+        {
+            ReturnSegment(_currentSegment);
+            _currentSegment = ArrayPool<byte>.Shared.Rent(DefaultSegmentSize);
+        }
     }
     
     public ReadOnlyMemory<byte> CreateReadOnlyMemory()
@@ -103,24 +104,28 @@ internal sealed class SegmentBufferWriter : IBufferWriter<byte>, IDisposable
     {
         _completedBuffers.Add(new CompletedBuffer(_currentSegment, _position));
         
-        foreach (var buffer in _cachedSegments)
-        {
-            if (buffer.Length >= sizeHint)
-            {
-                _currentSegment = buffer;
-                _position = 0;
-                _cachedSegments.Remove(buffer);
-                return;
-            }
-        }
-        
-        _currentSegment = ArrayPool<byte>.Shared.Rent(sizeHint);
-        _totalSize += sizeHint;
+        _currentSegment = AllocateSegment(sizeHint);
         _position = 0;
+    }
+
+    private static byte[] AllocateSegment(int size) => size <= MaxPooledSegmentSize
+        ? ArrayPool<byte>.Shared.Rent(size)
+        : GC.AllocateUninitializedArray<byte>(size);
+
+    private static void ReturnSegment(byte[] buffer)
+    {
+        if (buffer.Length is > 0 and <= MaxPooledSegmentSize) ArrayPool<byte>.Shared.Return(buffer);
+    }
+
+    private void ReleaseCompletedSegments()
+    {
+        foreach (var buffer in _completedBuffers) ReturnSegment(buffer.Buffer);
+        _completedBuffers.Clear();
+        if (_completedBuffers.Capacity > 64) _completedBuffers.TrimExcess();
     }
     
     /// <summary>
-    /// Holds a byte[] from the pool and a size value. Basically a Memory but guaranteed to be backed by an ArrayPool byte[], so that we know we can return it.
+    /// Holds a completed segment and the amount of data written to it.
     /// </summary>
     private readonly struct CompletedBuffer(byte[] buffer, int length)
     {
@@ -129,7 +134,6 @@ internal sealed class SegmentBufferWriter : IBufferWriter<byte>, IDisposable
 
         public ReadOnlySpan<byte> Span => Buffer.AsSpan(0, Length);
 
-        public void Return() => ArrayPool<byte>.Shared.Return(Buffer);
     }
 
     public void InitializeEmptyInstance(int size)
@@ -137,9 +141,6 @@ internal sealed class SegmentBufferWriter : IBufferWriter<byte>, IDisposable
         _position = 0;
         _bytesWritten = 0;
 
-        while (size > _totalSize)
-        {
-            RentSegment(size);
-        }
+        if (size > _currentSegment.Length) RentSegment(size);
     }
 }

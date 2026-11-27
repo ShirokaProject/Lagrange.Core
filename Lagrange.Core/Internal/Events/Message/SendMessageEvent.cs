@@ -23,10 +23,12 @@ internal class SendFriendFileEventReq(BotFriend friend, FileUploadEventReq reque
     public uint Sequence { get; } = sequence;
 }
 
-internal class SendMessageEventResp(int result, long sendTime, ulong sequence) : ProtocolEvent
+internal class SendMessageEventResp(int result, string? errMsg, long sendTime, ulong sequence) : ProtocolEvent
 {
     public int Result { get; } = result;
     
+    public string? ErrMsg { get; } = errMsg;
+
     public long SendTime { get; } = sendTime;
     
     public ulong Sequence { get; } = sequence;

@@ -135,19 +135,28 @@ internal static class NTV2RichMedia
             }
             case RecordEntity:
             {
-                var payload = GC.AllocateUninitializedArray<byte>((int)entity.Stream.Value.Length);
-                stream.Seek(0, SeekOrigin.Begin);
-                _ = stream.Read(payload);
-                stream.Seek(0, SeekOrigin.Begin);
-                
-                var type = AudioHelper.DetectAudio(payload);
-                info.Type = new FileType { Type = 3, VoiceFormat = 1 };
-                info.Time = type switch
+                Span<byte> header = stackalloc byte[16];
+                stream.Position = 0;
+                var type = AudioFormat.Unknown;
+                if (stream.Length >= header.Length)
                 {
-                    AudioFormat.TenSilkV3 => (uint)AudioHelper.GetTenSilkTime(payload),
-                    AudioFormat.SilkV3 => (uint)AudioHelper.GetSilkTime(payload),
-                    _ => 0
-                };
+                    stream.ReadExactly(header);
+                    type = AudioHelper.DetectAudio(header);
+                }
+                info.Type = new FileType { Type = 3, VoiceFormat = 1 };
+                try
+                {
+                    info.Time = type switch
+                    {
+                        AudioFormat.TenSilkV3 => (uint)AudioHelper.GetSilkTime(stream, tencent: true),
+                        AudioFormat.SilkV3 => (uint)AudioHelper.GetSilkTime(stream, tencent: false),
+                        _ => 0
+                    };
+                }
+                finally
+                {
+                    stream.Position = 0;
+                }
                 info.FileName = $"{md5}.{type switch
                 {
                     AudioFormat.TenSilkV3 => "silk",

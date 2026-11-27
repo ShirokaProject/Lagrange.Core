@@ -12,8 +12,6 @@ namespace Lagrange.Core.Message.Entities;
 
 public class ImageEntity : RichMediaEntityBase
 {
-    internal override Lazy<Stream>? Stream { get; }
-    
     public Vector2 ImageSize { get; set; }
     
     public int SubType { get; init; }
@@ -76,7 +74,7 @@ public class ImageEntity : RichMediaEntityBase
         }
         finally
         {
-            if (DisposeOnCompletion) await Stream.Value.DisposeAsync();
+            await DisposeSourceAsync().ConfigureAwait(false);
         }
     }
 

@@ -69,7 +69,8 @@ internal static class ProtoWriterCache
         var state = _threadLocalState;
 
         writer.ResetAllStateForCacheReuse();
-        bufferWriter.Clear();
+        if (ReferenceEquals(state.BufferWriter, bufferWriter)) bufferWriter.Clear();
+        else bufferWriter.Dispose();
 
         int rentedWriters = --state.RentedWriters;
         Debug.Assert((rentedWriters == 0) == (ReferenceEquals(state.BufferWriter, bufferWriter) && ReferenceEquals(state.Writer, writer)));

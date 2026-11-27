@@ -30,10 +30,8 @@ internal class LongMsgSendService : BaseService<LongMsgSendEventReq, LongMsgSend
         };
         
         await using var dest = new MemoryStream();
-        await using var gzip = new GZipStream(dest, CompressionMode.Compress);
-        gzip.Write(ProtoHelper.Serialize(content).Span);
-        gzip.Close();
-        var compressedContent = dest.ToArray();
+        await using (var gzip = new GZipStream(dest, CompressionMode.Compress, leaveOpen: true))
+            gzip.Write(ProtoHelper.Serialize(content).Span);
         
         var longMsg = new LongMsgInterfaceReq
         {
@@ -42,7 +40,7 @@ internal class LongMsgSendService : BaseService<LongMsgSendEventReq, LongMsgSend
                 MsgType = input.Receiver is not BotGroup ? 1u : 3u, // 4 for wpamsg, 5 for grpmsg temp
                 PeerInfo = new LongMsgPeerInfo { PeerUid = input.Receiver.Uid },
                 GroupUin = input.Receiver is BotGroup group ? group.Uin : 0,
-                Payload = compressedContent
+                Payload = dest.GetBuffer().AsMemory(0, checked((int)dest.Length))
             },
             Attr = new LongMsgAttr
             {

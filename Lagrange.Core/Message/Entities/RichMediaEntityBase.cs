@@ -31,7 +31,23 @@ public abstract class RichMediaEntityBase : IMessageEntity
 
     private protected bool DisposeOnCompletion;
 
-    internal abstract Lazy<Stream>? Stream { get; }
+    internal Lazy<Stream>? Stream { get; private protected set; }
+
+    private protected async ValueTask DisposeSourceAsync()
+    {
+        if (!DisposeOnCompletion || Stream is not { } source) return;
+        Stream = null;
+        await source.Value.DisposeAsync().ConfigureAwait(false);
+    }
+
+    internal RichMediaEntityBase SnapshotWithoutSource()
+    {
+        if (Stream is null && this is not VideoEntity { ThumbnailStream: not null }) return this;
+        var snapshot = (RichMediaEntityBase)MemberwiseClone();
+        snapshot.Stream = null;
+        if (snapshot is VideoEntity video) video.ClearThumbnailSource();
+        return snapshot;
+    }
 
     public string FileUuid { get; internal set; } = string.Empty;
 

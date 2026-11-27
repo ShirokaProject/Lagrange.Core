@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Runtime.CompilerServices;
 
 namespace Lagrange.Core.Utility;
 
@@ -123,27 +122,18 @@ internal static class AudioHelper
     
     private const ushort SilkEnd = 0xFFFF;
 
-    public static float GetSilkTime(byte[] data, int offset = 0)
+    public static float GetSilkTime(Stream stream, bool tencent)
     {
-        ref byte dataRef = ref data[0];
-        
-        int count = 0;
-        for (int i = SilkHeaderLength + offset; 
-             i < data.Length && Unsafe.ReadUnaligned<ushort>(ref Unsafe.Add(ref dataRef, i)) != SilkEnd;
-             i += 2 + BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(i, 2)))
+        long count = 0;
+        long length = stream.Length;
+        Span<byte> frameHeader = stackalloc byte[sizeof(ushort)];
+        stream.Position = SilkHeaderLength + (tencent ? 1 : 0);
+        while (stream.Position < length)
         {
-            count++;
-        }
-        return count * 0.02f;
-    }
-    
-    public static float GetTenSilkTime(byte[] data)
-    {
-        int count = 0;
-        for (int i = SilkHeaderLength + 1; 
-             i < data.Length; 
-             i += 2 + BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(i, 2)))
-        {
+            stream.ReadExactly(frameHeader);
+            var frameSize = BinaryPrimitives.ReadUInt16LittleEndian(frameHeader);
+            if (!tencent && frameSize == SilkEnd) break;
+            stream.Seek(frameSize, SeekOrigin.Current);
             count++;
         }
         return count * 0.02f;
