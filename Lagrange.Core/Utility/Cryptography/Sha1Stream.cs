@@ -7,7 +7,7 @@ namespace Lagrange.Core.Utility.Cryptography;
 internal class Sha1Stream
 {
     private readonly uint[] _state = new uint[5];
-    private readonly int[] _count = new int[2];
+    private ulong _bitCount;
     private readonly byte[] _buffer = new byte[Sha1BlockSize];
 
     public const int Sha1BlockSize = 64;
@@ -38,8 +38,7 @@ internal class Sha1Stream
         _state[3] = 0x10325476;
         _state[4] = 0xC3D2E1F0;
             
-        _count[0] = 0;
-        _count[1] = 0;
+        _bitCount = 0;
     }
     
     private unsafe void Transform(byte* data)  // Transform function
@@ -98,12 +97,8 @@ internal class Sha1Stream
     
     private unsafe void UpdateInternal(byte* data, int len)
     {
-        int index = (_count[0] >> 3) & 0x3F;
-        _count[0] += len << 3;
-
-        if (_count[0] < (len << 3)) _count[1]++;
-
-        _count[1] += len >> 29;
+        int index = (int)((_bitCount >> 3) & 0x3F);
+        _bitCount += (ulong)len * 8;
 
         int partLen = Sha1BlockSize - index;
         int i = 0;
@@ -152,19 +147,14 @@ internal class Sha1Stream
     {
         if (digest.Length != Sha1DigestSize) throw new ArgumentException($"Digest array must be of size {Sha1DigestSize}");
 
-        var bits = new byte[8];
-        for (int i = 0; i < 8; i++)
-        {
-            int byteIndex = i >= 4 ? 0 : 1;
-            int shift = (3 - (i & 3)) * 8;
-            bits[i] = (byte)(_count[byteIndex] >> shift);
-        }
+        Span<byte> bits = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt64BigEndian(bits, _bitCount);
 
-        int index = (_count[0] >> 3) & 0x3F;
+        int index = (int)((_bitCount >> 3) & 0x3F);
         int padLen = index < 56 ? 56 - index : 120 - index;
 
         Update(Padding, padLen);
-        Update(bits, 8);
+        Update(bits);
 
         for (int i = 0; i < Sha1DigestSize; i++) // write the digest
         {

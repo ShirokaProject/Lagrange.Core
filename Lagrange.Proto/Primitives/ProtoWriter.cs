@@ -68,7 +68,8 @@ public class ProtoWriter : IDisposable
     {
         int length = bytes.Length;
         int count = ProtoHelper.GetVarIntLength(length);
-        if (_memory.Length - BytesPending < length) Grow(length + count);
+        int required = checked(length + count);
+        if (_memory.Length - BytesPending < required) Grow(required);
         
         EncodeVarInt(length);
         bytes.CopyTo(_memory.Span[BytesPending..]);
@@ -95,19 +96,22 @@ public class ProtoWriter : IDisposable
     
     public void EncodeVarInt<T>(T value) where T : unmanaged, INumber<T>
     {
-        if (_memory.Length - BytesPending >= 10)
+        ulong encoded = ulong.CreateTruncating(value);
+        if (encoded < 0x80)
         {
-            if (ulong.CreateTruncating(value) < 0x80) // signed negative values must not take the single-byte path
-            {
-                Unsafe.Add(ref MemoryMarshal.GetReference(_memory.Span), BytesPending++) = byte.CreateTruncating(value);
-                return;
-            }
-            EncodeVarIntUnsafe(value);
+            WriteRawByte((byte)encoded);
             return;
         }
-        EncodeVarIntSlowPath(value);
+
+        // The SIMD path writes 16 bytes even when the varint occupies fewer.
+        int remaining = _memory.Length - BytesPending;
+        int storeSize = Unsafe.SizeOf<T>() <= 4 ? sizeof(ulong) : Vector128<byte>.Count;
+        if (remaining >= storeSize && (Unsafe.SizeOf<T>() > 4 || encoded <= uint.MaxValue))
+            EncodeVarIntUnsafe(value);
+        else
+            EncodeVarIntSlowPath(value);
     }
-    
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void EncodeVarIntSlowPath<T>(T value) where T : unmanaged, INumber<T>
     {
@@ -319,7 +323,8 @@ public class ProtoWriter : IDisposable
             return;
         }
 
-        if (Ssse3.IsSupported || AdvSimd.Arm64.IsSupported)
+        if (_memory.Length - BytesPending >= Vector128<byte>.Count && v1 <= uint.MaxValue && v2 <= uint.MaxValue &&
+            (Ssse3.IsSupported || AdvSimd.Arm64.IsSupported))
         {
             EncodeTwo32VarIntSimd<TT, TU>(v1, v2);
         }

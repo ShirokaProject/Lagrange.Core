@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Text.Json.Nodes;
 using System.Xml;
 using Lagrange.Core.Common.Entity;
+using Lagrange.Core.Exceptions;
 using Lagrange.Core.Internal.Events.Message;
 using Lagrange.Core.Internal.Packets.Message;
 using Lagrange.Core.Internal.Packets.Service;
@@ -24,14 +26,59 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
 
     public async Task Preprocess(BotContext context, BotMessage message)
     {
-        if (string.IsNullOrEmpty(ResId))
-        {
-            var result = await context.EventContext.SendEvent<LongMsgSendEventResp>(new LongMsgSendEventReq(message.Receiver, Messages));
-            ResId = result.ResId;
+        if (!string.IsNullOrEmpty(ResId)) return;
 
+        var token = context.MessageOperationCancellation;
+        var trace = Activity.Current?.TraceId.ToString() ?? "-";
+        var started = Stopwatch.GetTimestamp();
+        var images = new HashSet<ImageEntity>(ReferenceEqualityComparer.Instance);
+        // Only the enclosing message has the real QQ conversation and recipient.
+        foreach (var node in Messages)
+        {
+            foreach (var entity in node.Entities)
+            {
+                token.ThrowIfCancellationRequested();
+                if (entity is ImageEntity image)
+                {
+                    images.Add(image);
+                    continue;
+                }
+                await entity.Preprocess(context, message);
+            }
         }
+
+        var slots = context.HighwayContext.ForwardImageSlots;
+        await Parallel.ForEachAsync(images,
+            new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token },
+            async (image, workerToken) =>
+            {
+                await slots.WaitAsync(workerToken).ConfigureAwait(false);
+                try
+                {
+                    await context.RunMessageOperationAsync(async () =>
+                    {
+                        await image.Preprocess(context, message).ConfigureAwait(false);
+                        return true;
+                    }, workerToken).ConfigureAwait(false);
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            }).ConfigureAwait(false);
+        context.LogDebug(nameof(MultiMsgEntity), "trace={0} forward media ready nodes={1} images={2} elapsed_ms={3:F0}",
+            trace, Messages.Count, images.Count, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+
+        var submitting = Stopwatch.GetTimestamp();
+        var result = await context.EventContext.SendEvent<LongMsgSendEventResp>(
+            new LongMsgSendEventReq(message.Receiver, Messages));
+        if (string.IsNullOrWhiteSpace(result.ResId))
+            throw new OperationException(-1, "QQ did not return a resource ID for the forwarded messages");
+        ResId = result.ResId;
+        context.LogDebug(nameof(MultiMsgEntity), "trace={0} QQ forward accepted elapsed_ms={1:F0}",
+            trace, Stopwatch.GetElapsedTime(submitting).TotalMilliseconds);
     }
-    
+
     public async Task Postprocess(BotContext context, BotMessage message)
     {
         if (string.IsNullOrEmpty(ResId)) return;

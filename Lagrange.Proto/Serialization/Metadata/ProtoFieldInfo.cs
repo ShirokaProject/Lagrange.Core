@@ -271,64 +271,36 @@ public class ProtoMapFieldInfo<TMap, TKey, TValue>(int field, WireType keyWireTy
     {
         Debug.Assert(_typedSet != null);
 
-        var map = new TMap();
-        int tag;
-        
-        while (true)
+        var entry = new ProtoReader(reader.CreateSpan(reader.DecodeVarInt<int>()));
+        TKey? key = typeof(TKey) == typeof(string) ? (TKey)(object)string.Empty : default;
+        TValue? value = typeof(TValue) == typeof(string) ? (TValue)(object)string.Empty : default;
+
+        while (!entry.IsCompleted)
         {
-            reader.SkipField(WireType.VarInt); // skip the length of the map
-            
-            TKey? key = default; bool foundKey = false;
-            TValue? value = default; bool foundValue = false;
-            
-            if (NumberHandling == ProtoNumberHandling.Default && ValueNumberHandling == ProtoNumberHandling.Default)
+            var tag = entry.DecodeVarInt<uint>();
+            var wireType = (WireType)(tag & 7);
+            switch (tag >> 3)
             {
-                while ((key is null || !foundKey) || (value is null || !foundValue))
-                {
-                    switch (reader.DecodeVarInt<byte>() >> 3)
-                    {
-                        case 1:
-                            key = KeyEffectiveConverter.Read(Field, KeyWireType, ref reader);
-                            foundKey = true;
-                            break;
-                        case 2:
-                            value = ValueEffectiveConverter.Read(Field, ValueWireType, ref reader);
-                            foundValue = true;
-                            break;
-                        default:
-                            ThrowHelper.ThrowInvalidDataException_MalformedMessage();
-                            break;
-                    }
-                }
+                case 1 when wireType == KeyWireType:
+                    key = KeyEffectiveConverter.ReadWithNumberHandling(1, wireType, ref entry, NumberHandling);
+                    break;
+                case 2 when wireType == ValueWireType:
+                    value = ValueEffectiveConverter.ReadWithNumberHandling(2, wireType, ref entry, ValueNumberHandling);
+                    break;
+                default:
+                    entry.SkipField(wireType);
+                    break;
             }
-            else
-            {
-                while ((key is null || !foundKey) || (value is null || !foundValue))
-                {
-                    switch (reader.DecodeVarInt<byte>() >> 3)
-                    {
-                        case 1:
-                            key = KeyEffectiveConverter.ReadWithNumberHandling(Field, KeyWireType, ref reader, NumberHandling);
-                            foundKey = true;
-                            break;
-                        case 2:
-                            value = ValueEffectiveConverter.ReadWithNumberHandling(Field, ValueWireType, ref reader, ValueNumberHandling);
-                            foundValue = true;
-                            break;
-                        default:
-                            ThrowHelper.ThrowInvalidDataException_MalformedMessage();
-                            break;
-                    }
-                }
-            }
-            
-            map.Add(key, value);
-            if ((tag = reader.DecodeVarInt<int>() >> 3) != Field) break;
         }
 
-        reader.Rewind(-ProtoHelper.GetVarIntLength(ProtoHelper.GetTag(tag, WireType.VarInt)));
-        
-        _typedSet(target, map);
+        if (key is null || value is null) return;
+        var map = _typedGet!(target);
+        if (map is null)
+        {
+            map = new TMap();
+            _typedSet!(target, map);
+        }
+        map[key] = value;
     }
 
     public override void Write(ProtoWriter writer, object target)

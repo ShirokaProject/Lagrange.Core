@@ -6,8 +6,11 @@ using Lagrange.Core.Internal.Context;
 
 namespace Lagrange.Core;
 
-public class BotContext : IDisposable
+public class BotContext : IDisposable, IAsyncDisposable
 {
+    private readonly object _disposeGate = new();
+    private Task? _disposeTask;
+
     internal BotContext(BotConfig config, BotKeystore keystore, BotAppInfo appInfo)
     {
         Config = config;
@@ -48,6 +51,25 @@ public class BotContext : IDisposable
     
     internal HighwayContext HighwayContext { get; }
     internal FlashTransferContext FlashTransferContext { get; }
+
+    private readonly AsyncLocal<CancellationToken> _messageCancellation = new();
+
+    public CancellationToken MessageOperationCancellation => _messageCancellation.Value;
+
+    public async Task<T> RunMessageOperationAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var previous = _messageCancellation.Value;
+        _messageCancellation.Value = cancellationToken;
+        try
+        {
+            return await operation().ConfigureAwait(false);
+        }
+        finally
+        {
+            _messageCancellation.Value = previous;
+        }
+    }
 
     #region Shortcut Methods
     
@@ -93,10 +115,25 @@ public class BotContext : IDisposable
 
     #endregion
 
-    public void Dispose()
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    public ValueTask DisposeAsync()
     {
-        EventInvoker.Dispose();
-        SocketContext.Dispose();
-        EventContext.Dispose();
+        lock (_disposeGate)
+            return new ValueTask(_disposeTask ??= DisposeCoreAsync());
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        try
+        {
+            await Task.WhenAll(HighwayContext.StopAsync(), FlashTransferContext.StopAsync()).ConfigureAwait(false);
+        }
+        finally
+        {
+            EventInvoker.Dispose();
+            SocketContext.Dispose();
+            EventContext.Dispose();
+        }
     }
 }

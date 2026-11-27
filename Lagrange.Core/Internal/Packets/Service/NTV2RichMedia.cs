@@ -103,7 +103,7 @@ internal static class NTV2RichMedia
         string sha1 = Convert.ToHexString(entity.Stream.Value.Sha1());
         var info = new FileInfo
         {
-            FileSize = (uint)stream.Length,
+            FileSize = checked((uint)stream.Length),
             FileHash = md5,
             FileSha1 = sha1
         };
@@ -156,9 +156,12 @@ internal static class NTV2RichMedia
                 }}";
                 break;
             }
-            case VideoEntity:
+            case VideoEntity video:
             {
-                info.Type.Type = 2; // unable to determine video type, skip
+                info.Type = new FileType { Type = 2 };
+                info.Width = (uint)video.VideoSize.X;
+                info.Height = (uint)video.VideoSize.Y;
+                info.Time = video.VideoLength;
                 info.FileName = $"{md5}.mp4"; // default to mp4
                 break;
             }

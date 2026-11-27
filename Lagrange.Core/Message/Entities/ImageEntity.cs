@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Lagrange.Core.Exceptions;
 using Lagrange.Core.Internal.Events.Message;
 using Lagrange.Core.Internal.Packets.Message;
 using Lagrange.Core.Internal.Packets.Service;
@@ -33,6 +34,7 @@ public class ImageEntity : RichMediaEntityBase
     { 
         ArgumentNullException.ThrowIfNull(Stream);
 
+        var stage = "upload negotiation";
         try
         {
             IsGroup = message.IsGroup();
@@ -43,18 +45,34 @@ public class ImageEntity : RichMediaEntityBase
             _compat = result.Compat;
             MsgInfo = result.Info;
 
-            if (result.Ext != null)
+            if (result.Ext is null)
             {
-                // Aot 和 MacOS 下使用 FlashTransfer 上传
-                if (RuntimeFeature.IsDynamicCodeCompiled && !RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-                {
-                    await context.HighwayContext.UploadFile(Stream.Value, IsGroup ? 1004 : 1003, ProtoHelper.Serialize(result.Ext));
-                }
-                else
-                {
-                    await context.FlashTransferContext.UploadFile(result.Ext.UKey, (uint)(IsGroup ? 1407 : 1406), Stream.Value);
-                }
+                context.LogDebug(nameof(ImageEntity), "QQ accepted the image without a separate upload (group: {0})", IsGroup);
+                return;
             }
+
+            if (RuntimeFeature.IsDynamicCodeCompiled && !RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+            {
+                stage = "Highway";
+                var commandId = IsGroup ? 1004 : 1003;
+                context.LogDebug(nameof(ImageEntity), "Uploading image via Highway (command {0}, {1} bytes)", commandId, Stream.Value.Length);
+                await context.HighwayContext.UploadRequiredAsync(Stream.Value, commandId, ProtoHelper.Serialize(result.Ext));
+            }
+            else
+            {
+                stage = "FlashTransfer";
+                uint appId = IsGroup ? 1407u : 1406u;
+                context.LogDebug(nameof(ImageEntity), "Uploading image via FlashTransfer (app {0}, {1} bytes)", appId, Stream.Value.Length);
+                if (!await context.FlashTransferContext.UploadFile(result.Ext.UKey, appId, Stream.Value))
+                    throw new OperationException(-1, $"FlashTransfer image upload failed (app {appId})");
+            }
+
+            context.LogDebug(nameof(ImageEntity), "Image upload completed via {0} (group: {1})", stage, IsGroup);
+        }
+        catch (Exception ex)
+        {
+            context.LogWarning(nameof(ImageEntity), "Image preparation failed during {0} (group: {1})", ex, stage, IsGroup);
+            throw;
         }
         finally
         {

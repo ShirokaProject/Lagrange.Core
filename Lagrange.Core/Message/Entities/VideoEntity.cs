@@ -1,9 +1,9 @@
 using System.Numerics;
+using Lagrange.Core.Exceptions;
 using Lagrange.Core.Internal.Events.Message;
 using Lagrange.Core.Internal.Packets.Message;
 using Lagrange.Core.Internal.Packets.Service;
 using Lagrange.Core.Utility;
-using Lagrange.Core.Utility.Cryptography;
 using Lagrange.Core.Utility.Extension;
 
 namespace Lagrange.Core.Message.Entities;
@@ -40,42 +40,23 @@ public class VideoEntity : RichMediaEntityBase
 
         try
         {
-            if (message.IsGroup())
+            IsGroup = message.IsGroup();
+            VideoMediaUploadResponse result = IsGroup
+                ? await context.EventContext.SendEvent<VideoGroupUploadEventResp>(new VideoGroupUploadEventReq(message, this))
+                : await context.EventContext.SendEvent<VideoUploadEventResp>(new VideoUploadEventReq(message, this));
+            _compat = result.Compat;
+            MsgInfo = result.Info;
+
+            if (!string.IsNullOrEmpty(result.UKey))
             {
-                IsGroup = true;
-
-                var result = await context.EventContext.SendEvent<VideoGroupUploadEventResp>(new VideoGroupUploadEventReq(message, this));
-                _compat = result.Compat;
-                MsgInfo = result.Info;
-
-                if (result.Ext != null)
-                {
-                    result.Ext.Hash.FileSha1 = CalculateStreamBytes(Stream.Value);
-                    await context.HighwayContext.UploadFile(Stream.Value, 1001, ProtoHelper.Serialize(result.Ext));
-                }
-
-                if (result.SubExt != null)
-                {
-                    await context.HighwayContext.UploadFile(ThumbnailStream.Value, 1002, ProtoHelper.Serialize(result.SubExt));
-                }
+                uint appId = IsGroup ? 1415u : 1413u;
+                if (!await context.FlashTransferContext.UploadFile(result.UKey, appId, Stream.Value))
+                    throw new OperationException(-1, $"FlashTransfer video upload failed (app {appId})");
             }
-            else
-            {
-                var result = await context.EventContext.SendEvent<VideoUploadEventResp>(new VideoUploadEventReq(message, this));
-                _compat = result.Compat;
-                MsgInfo = result.Info;
 
-                if (result.Ext != null)
-                {
-                    result.Ext.Hash.FileSha1 = CalculateStreamBytes(Stream.Value);
-                    await context.HighwayContext.UploadFile(Stream.Value, 1005, ProtoHelper.Serialize(result.Ext));
-                }
-
-                if (result.SubExt != null)
-                {
-                    await context.HighwayContext.UploadFile(ThumbnailStream.Value, 1006, ProtoHelper.Serialize(result.SubExt));
-                }
-            }
+            if (result.SubExt is { } thumbnail)
+                await context.HighwayContext.UploadRequiredAsync(ThumbnailStream.Value, IsGroup ? 1006 : 1002,
+                    ProtoHelper.Serialize(thumbnail));
         }
         finally
         {
@@ -100,7 +81,7 @@ public class VideoEntity : RichMediaEntityBase
 
     internal override Elem[] Build()
     {
-        if (_compat == null)
+        if (_compat is { Length: > 0 })
         {
             return
             [
@@ -148,41 +129,5 @@ public class VideoEntity : RichMediaEntityBase
             };
         }
         return null;
-    }
-
-    private static List<byte[]> CalculateStreamBytes(Stream inputStream)
-    {
-        const int blockSize = 1024 * 1024;
-
-        inputStream.Seek(0, SeekOrigin.Begin);
-        var byteArrayList = new List<byte[]>();
-        var sha1 = new Sha1Stream();
-
-        var buffer = new byte[Sha1Stream.Sha1BlockSize];
-        var digest = new byte[Sha1Stream.Sha1DigestSize];
-        int lastRead;
-
-        while (true)
-        {
-            int read = inputStream.Read(buffer);
-            if (read < Sha1Stream.Sha1BlockSize)
-            {
-                lastRead = read;
-                break;
-            }
-
-            sha1.Update(buffer, Sha1Stream.Sha1BlockSize);
-            if (inputStream.Position % blockSize == 0)
-            {
-                sha1.Hash(digest, false);
-                byteArrayList.Add((byte[])digest.Clone());
-            }
-        }
-
-        sha1.Update(buffer, lastRead);
-        sha1.Final(digest);
-        byteArrayList.Add((byte[])digest.Clone());
-
-        return byteArrayList;
     }
 }

@@ -1,182 +1,266 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Net;
 using System.Security.Cryptography;
+using Lagrange.Core.Exceptions;
 using Lagrange.Core.Internal.Events.System;
 using Lagrange.Core.Internal.Packets.Service;
 using Lagrange.Core.Utility;
-using Lagrange.Core.Utility.Binary;
-using Lagrange.Core.Utility.Extension;
 
 namespace Lagrange.Core.Internal.Context;
 
-internal class HighwayContext
+internal sealed class HighwayContext : IDisposable
 {
     private const string Tag = nameof(HighwayContext);
-    
+    private const int Attempts = 3;
+    private const int FrameOverhead = 10;
+    private readonly HttpClient _client = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(10) })
+    {
+        Timeout = TimeSpan.FromSeconds(45),
+        MaxResponseContentBufferSize = 1024 * 1024
+    };
+
     private readonly BotContext _context;
-
-    private readonly HttpClient _client;
-    
-    private readonly ulong _chunkSize;
-
-    private readonly int _concurrent;
-    
+    private readonly int _chunkSize;
+    private readonly SemaphoreSlim _uploads;
+    internal SemaphoreSlim ForwardImageSlots { get; }
+    private readonly SemaphoreSlim _sessionLock = new(1);
     private int _sequence;
+    private readonly UploadLifetime _lifetime = new();
+    private UploadSession? _session;
 
-    private (byte[], DateTime)? _ticket;
+    private sealed class UploadSession(byte[] ticket, string[] urls, DateTimeOffset expires)
+    {
+        internal byte[] Ticket { get; } = ticket;
+        internal string[] Urls { get; } = urls;
+        internal DateTimeOffset Expires { get; } = expires;
+        internal int PreferredEndpoint;
+    }
 
-    private string? _url;
-    
     public HighwayContext(BotContext context)
     {
         _context = context;
-
-        _client = new HttpClient(new HttpClientHandler { ServerCertificateCustomValidationCallback = (_, _, _, _) => true });
-        _client.DefaultRequestHeaders.Add("Accept-Encoding", "identity");
-        _client.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2)");
-        
-        _sequence = 0;
-        _chunkSize = context.Config.HighwayChunkSize;
-        _concurrent = (int)context.Config.HighwayConcurrent;
+        _chunkSize = checked((int)context.Config.HighwayChunkSize);
+        var concurrent = checked((int)context.Config.HighwayConcurrent);
+        _uploads = new SemaphoreSlim(concurrent, concurrent);
+        ForwardImageSlots = new SemaphoreSlim(Math.Max(1, concurrent - 1), Math.Max(1, concurrent - 1));
     }
 
-    public async Task<bool> UploadFile(Stream stream, int commandId, ReadOnlyMemory<byte> extendInfo)
+    public async Task UploadRequiredAsync(Stream stream, int commandId, ReadOnlyMemory<byte> extendInfo)
     {
-        if (_ticket == null || _url == null || DateTime.Now - _ticket.Value.Item2 > TimeSpan.FromDays(0.5))
-        {
-            var resp = await _context.EventContext.SendEvent<HighwaySessionEventResp>(new HighwaySessionEventReq());
-            _ticket = (resp.SigSession, DateTime.Now);
-            _url = resp.HighwayUrls[1][0];
-        }
-
-        var tasks = new List<Task<bool>>();
-        bool result = true;
-
-        ulong fileSize = (ulong)stream.Length;
-        ulong offset = 0;
-        var fileMd5 = stream.Md5();
-        while (offset < fileSize)
-        {
-            var buffer = ArrayPool<byte>.Shared.Rent((int)_chunkSize);
-            ulong payload = (ulong)await stream.ReadAsync(buffer.AsMemory(0, (int)_chunkSize));
-
-            ulong currentBlockOffset = offset;
-            var task = Task.Run(async () => // closure
-            {
-                var bufferSpan = buffer.AsSpan(0, (int)payload);
-                int sequence = GetNewSequence();
-
-                var head = new DataHighwayHead
-                {
-                    Version = 1,
-                    Uin = _context.Keystore.Uin.ToString(),
-                    Command = "PicUp.DataUp",
-                    Seq = (uint)sequence,
-                    AppId = (uint)_context.AppInfo.AppId,
-                    DataFlag = 16,
-                    CommandId = (uint)commandId,
-                };
-                var segHead = new SegHead
-                {
-                    Filesize = fileSize,
-                    DataOffset = currentBlockOffset,
-                    DataLength = (uint)payload,
-                    ServiceTicket = _ticket.Value.Item1,
-                    Md5 = MD5.HashData(bufferSpan),
-                    FileMd5 = fileMd5,
-                };
-                var loginHead = new LoginSigHead
-                {
-                    Uint32LoginSigType = 8,
-                    BytesLoginSig = _context.Keystore.WLoginSigs.A2,
-                    AppId = (uint)_context.AppInfo.AppId
-                };
-                var highwayHead = new ReqDataHighwayHead
-                {
-                    MsgBaseHead = head,
-                    MsgSegHead = segHead,
-                    BytesReqExtendInfo = extendInfo,
-                    Timestamp = 0,
-                    MsgLoginSigHead = loginHead
-                };
-                var headProto = ProtoHelper.Serialize(highwayHead);
-
-                bool end = currentBlockOffset + payload >= fileSize;
-                var upload = ArrayPool<byte>.Shared.Rent(1 + 1 + 4 + 4 + headProto.Length + (int)payload);
-                var memory = upload.AsMemory(0, 1 + 1 + 4 + 4 + headProto.Length + (int)payload);
-
-                memory.Span[0] = 0x28;
-                BinaryPrimitives.WriteUInt32BigEndian(memory.Span[1..], (uint)headProto.Length);
-                BinaryPrimitives.WriteUInt32BigEndian(memory.Span[5..], (uint)payload);
-                headProto.Span.CopyTo(memory.Span[9..]);
-                bufferSpan.CopyTo(memory.Span[(9 + headProto.Length)..]);
-                memory.Span[^1] = 0x29;
-
-                var request = new HttpRequestMessage(HttpMethod.Post, $"http://{_url}")
-                {
-                    Content = new ReadOnlyMemoryContent(memory), Headers = { { "Connection", end ? "close" : "keep-alive" } }
-                };
-
-                try
-                {
-                    var response = await _client.SendAsync(request);
-                    var reader = new BinaryPacket((await response.Content.ReadAsByteArrayAsync()).AsSpan());
-
-                    if (reader.Read<byte>() == 0x28)
-                    {
-                        int headLen = reader.Read<int>();
-                        int bodyLen = reader.Read<int>();
-                        var respHead = reader.CreateSpan(headLen);
-                        var body = GC.AllocateUninitializedArray<byte>(bodyLen);
-                        reader.ReadBytes(body.AsSpan());
-
-                        if (reader.Read<byte>() == 0x29)
-                        {
-                            var obj = ProtoHelper.Deserialize<RespDataHighwayHead>(respHead);
-                            _context.LogDebug(Tag, "Highway Block Result: {0} | {1} | {2}", obj.ErrorCode, obj.MsgSegHead?.RetCode, Convert.ToHexString(body));
-                            return obj.ErrorCode == 0;
-                        }
-                    }
-                }
-                catch (Exception e)
-                {
-                    _context.LogError(Tag, "Highway HTTP error: {0}", e, e.Message);
-                    if (e.StackTrace is { } stack) _context.LogDebug(Tag, stack);
-                }
-                finally
-                {
-                    ArrayPool<byte>.Shared.Return(buffer);
-                    ArrayPool<byte>.Shared.Return(upload);
-                    request.Dispose();
-                    new ReadOnlyMemoryContent(memory).Dispose();
-                }
-
-                return false;
-            });
-            offset += payload;
-
-            tasks.Add(task);
-            if (tasks.Count == (_concurrent))
-            {
-                var successBlocks = await Task.WhenAll(tasks);
-                foreach (bool t in successBlocks) result &= t;
-                tasks.Clear();
-            }
-            
-            if (tasks.Count != 0)
-            {
-                var finalBlocks = await Task.WhenAll(tasks);
-                foreach (bool t in finalBlocks) result &= t;
-                tasks.Clear();
-            }
-        }
-
-        return result;
+        if (!await UploadFile(stream, commandId, extendInfo).ConfigureAwait(false))
+            throw new OperationException(-1, $"Highway upload failed (command {commandId})");
     }
 
-    private int GetNewSequence()
+    public Task<bool> UploadFile(Stream stream, int commandId, ReadOnlyMemory<byte> extendInfo) =>
+        _lifetime.RunAsync(token => UploadFileAsync(stream, commandId, extendInfo, token), _context.MessageOperationCancellation);
+
+    private async Task<bool> UploadFileAsync(Stream stream, int commandId, ReadOnlyMemory<byte> extendInfo, CancellationToken token)
     {
-        Interlocked.CompareExchange(ref _sequence, 0, 100000);
-        return Interlocked.Increment(ref _sequence);
+        // Keep offsets ordered within each file and bound concurrent files per bot.
+        var started = Stopwatch.GetTimestamp();
+        var trace = Activity.Current?.TraceId.ToString() ?? "-";
+        await _uploads.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            var session = await GetSessionAsync(token).ConfigureAwait(false);
+            var endpoint = Volatile.Read(ref session.PreferredEndpoint);
+            var fileSize = stream.Length;
+            var authority = new Uri($"http://{session.Urls[endpoint]}").Authority;
+            _context.LogDebug(Tag, "trace={0} upload start command={1} bytes={2} endpoint={3} setup_ms={4:F0}",
+                trace, commandId, fileSize, authority, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            stream.Position = 0;
+            var fileMd5 = await MD5.HashDataAsync(stream, token).ConfigureAwait(false);
+            stream.Position = 0;
+
+            var payload = ArrayPool<byte>.Shared.Rent(_chunkSize);
+            try
+            {
+                for (long offset = 0; offset < fileSize;)
+                {
+                    var length = (int)Math.Min(_chunkSize, fileSize - offset);
+                    var block = payload.AsMemory(0, length);
+                    await stream.ReadExactlyAsync(block, token).ConfigureAwait(false);
+                    endpoint = await SendBlockAsync(session, endpoint, trace, commandId, extendInfo,
+                        fileMd5, fileSize, offset, block, token).ConfigureAwait(false);
+                    if (endpoint < 0)
+                        return false;
+                    offset += length;
+                }
+                Volatile.Write(ref session.PreferredEndpoint, endpoint);
+                _context.LogDebug(Tag, "trace={0} upload complete command={1} bytes={2} elapsed_ms={3:F0}",
+                    trace, commandId, fileSize, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                return true;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(payload);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            _context.LogDebug(Tag, "trace={0} upload cancelled command={1} elapsed_ms={2:F0}",
+                trace, commandId, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            throw;
+        }
+        finally
+        {
+            _uploads.Release();
+        }
+    }
+
+    private async Task<UploadSession> GetSessionAsync(CancellationToken token)
+    {
+        await _sessionLock.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (_session is { } session && session.Expires > DateTimeOffset.UtcNow)
+                return session;
+
+            var response = await _context.EventContext.SendEvent<HighwaySessionEventResp>(new HighwaySessionEventReq())
+                .AsTask().WaitAsync(token).ConfigureAwait(false);
+            if (!response.HighwayUrls.TryGetValue(1, out var urls) || urls.Count == 0)
+                throw new OperationException(-1, "Highway session returned no upload endpoint");
+
+            session = new UploadSession(response.SigSession, urls.Distinct(StringComparer.Ordinal).ToArray(),
+                DateTimeOffset.UtcNow.AddHours(12));
+            _session = session;
+            return session;
+        }
+        finally
+        {
+            _sessionLock.Release();
+        }
+    }
+
+    private async Task<int> SendBlockAsync(UploadSession session, int endpoint, string trace, int commandId, ReadOnlyMemory<byte> extendInfo,
+        byte[] fileMd5, long fileSize, long offset, ReadOnlyMemory<byte> block, CancellationToken token)
+    {
+        var appId = (uint)_context.AppInfo.AppId;
+        var header = ProtoHelper.Serialize(new ReqDataHighwayHead
+        {
+            MsgBaseHead = new DataHighwayHead
+            {
+                Version = 1,
+                Uin = _context.Keystore.Uin.ToString(),
+                Command = "PicUp.DataUp",
+                Seq = (uint)(Interlocked.Increment(ref _sequence) - 1) % 100000 + 1,
+                AppId = appId,
+                DataFlag = 16,
+                CommandId = (uint)commandId
+            },
+            MsgSegHead = new SegHead
+            {
+                Filesize = (ulong)fileSize,
+                DataOffset = (ulong)offset,
+                DataLength = (uint)block.Length,
+                ServiceTicket = session.Ticket,
+                Md5 = MD5.HashData(block.Span),
+                FileMd5 = fileMd5
+            },
+            BytesReqExtendInfo = extendInfo,
+            MsgLoginSigHead = new LoginSigHead
+            {
+                Uint32LoginSigType = 8,
+                BytesLoginSig = _context.Keystore.WLoginSigs.A2,
+                AppId = appId
+            }
+        });
+        var prefix = new byte[9 + header.Length];
+        prefix[0] = 0x28;
+        BinaryPrimitives.WriteUInt32BigEndian(prefix.AsSpan(1), (uint)header.Length);
+        BinaryPrimitives.WriteUInt32BigEndian(prefix.AsSpan(5), (uint)block.Length);
+        header.Span.CopyTo(prefix.AsSpan(9));
+
+        for (var attempt = 1; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            var target = new Uri($"http://{session.Urls[endpoint]}");
+            var started = Stopwatch.GetTimestamp();
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, target)
+                {
+                    Content = new BlockContent(prefix, block)
+                };
+                request.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
+                request.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2)");
+                request.Headers.ConnectionClose = attempt > 1 || offset + block.Length == fileSize;
+                using var response = await _client.SendAsync(request, token).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                var bytes = await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false);
+                var result = ParseResponse(bytes);
+                var segmentCode = result.MsgSegHead?.RetCode ?? 0;
+                if (result.ErrorCode == 0 && segmentCode == 0) return endpoint;
+
+                _context.LogWarning(Tag, "trace={0} Highway rejected command {1} at offset {2}: {3}/{4} endpoint={5}",
+                    null, trace, commandId, offset, result.ErrorCode, segmentCode, target.Authority);
+                return -1;
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested &&
+                (ex is HttpRequestException or IOException or OperationCanceledException))
+            {
+                var transient = ex is OperationCanceledException or HttpIOException ||
+                    ex is HttpRequestException { StatusCode: null or HttpStatusCode.RequestTimeout
+                        or HttpStatusCode.TooManyRequests or HttpStatusCode.BadGateway
+                        or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout };
+                if (!transient || attempt == Attempts)
+                {
+                    _context.LogError(Tag,
+                        "trace={0} Highway request failed command={1} offset={2} attempt={3} endpoint={4} elapsed_ms={5:F0} error={6}",
+                        null, trace, commandId, offset, attempt, target.Authority,
+                        Stopwatch.GetElapsedTime(started).TotalMilliseconds, ex.GetType().Name);
+                    return -1;
+                }
+                var nextEndpoint = (endpoint + 1) % session.Urls.Length;
+                _context.LogWarning(Tag,
+                    "trace={0} Highway retry command={1} offset={2} attempt={3} endpoint={4} next={5} elapsed_ms={6:F0} error={7}",
+                    null, trace, commandId, offset, attempt, target.Authority,
+                    new Uri($"http://{session.Urls[nextEndpoint]}").Authority,
+                    Stopwatch.GetElapsedTime(started).TotalMilliseconds, ex.GetType().Name);
+                endpoint = nextEndpoint;
+                await Task.Delay(TimeSpan.FromMilliseconds(250 * attempt), token).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private sealed class BlockContent(byte[] prefix, ReadOnlyMemory<byte> block) : HttpContent
+    {
+        private static readonly byte[] Suffix = [0x29];
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = (long)prefix.Length + block.Length + Suffix.Length;
+            return true;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context,
+            CancellationToken cancellationToken)
+        {
+            await stream.WriteAsync(prefix, cancellationToken);
+            await stream.WriteAsync(block, cancellationToken);
+            await stream.WriteAsync(Suffix, cancellationToken);
+        }
+    }
+
+    public Task StopAsync() => _lifetime.StopAsync(_client.Dispose);
+
+    public void Dispose() => StopAsync().GetAwaiter().GetResult();
+
+    private static RespDataHighwayHead ParseResponse(ReadOnlySpan<byte> frame)
+    {
+        if (frame.Length < FrameOverhead || frame[0] != 0x28 || frame[^1] != 0x29)
+            throw new InvalidDataException("Invalid Highway response frame");
+
+        var headerSize = BinaryPrimitives.ReadUInt32BigEndian(frame[1..]);
+        var bodySize = BinaryPrimitives.ReadUInt32BigEndian(frame[5..]);
+        if (headerSize == 0 || (ulong)headerSize + bodySize != (ulong)(frame.Length - FrameOverhead))
+            throw new InvalidDataException("Invalid Highway response length");
+
+        return ProtoHelper.Deserialize<RespDataHighwayHead>(frame.Slice(9, (int)headerSize));
     }
 }

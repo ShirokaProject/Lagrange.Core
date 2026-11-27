@@ -1,4 +1,5 @@
 using Lagrange.Core.Common;
+using Lagrange.Core.Exceptions;
 using Lagrange.Core.Internal.Events.Message;
 using Lagrange.Core.Internal.Packets.Service;
 using Lagrange.Core.Message.Entities;
@@ -27,16 +28,33 @@ file class Common
         };
     }
     
-    public static NTV2RichMediaHighwayExt? GenerateExt(UploadResp upload, SubFileInfo subFileInfo)
+    public static UploadResp RequireImageUpload(NTV2RichMediaResp response)
     {
-        if (subFileInfo.UKey == null) return null;
-        
-        var index = upload.MsgInfo.MsgInfoBody[0].Index;
+        if (response.RespHead is { RetCode: not 0 } head)
+            throw new OperationException(unchecked((int)head.RetCode), head.Message);
+
+        if (response.Upload is not { MsgInfo.MsgInfoBody: [var first, ..] } upload || first.Index is null)
+            throw new InvalidDataException("QQ image upload response did not contain a media index.");
+
+        return upload;
+    }
+
+    public const uint VideoThumbnailType = 100;
+
+    public static NTV2RichMediaHighwayExt? GenerateVideoThumbnailExt(UploadResp upload)
+    {
+        var subFileInfo = upload.SubFileInfos?.FirstOrDefault(file => file.SubType == VideoThumbnailType)
+            ?? (upload.SubFileInfos is [var onlyFile] ? onlyFile : null);
+        if (string.IsNullOrEmpty(subFileInfo?.UKey)) return null;
+
+        var index = upload.MsgInfo.MsgInfoBody.FirstOrDefault(body => body.Index.SubType == VideoThumbnailType)?.Index
+            ?? upload.MsgInfo.MsgInfoBody.ElementAtOrDefault(1)?.Index
+            ?? throw new InvalidDataException("Video upload response omitted the thumbnail index");
         return new NTV2RichMediaHighwayExt
         {
-            FileUuid = index.FileUuid,
+            FileUuid = upload.MsgInfo.MsgInfoBody[0].Index.FileUuid,
             UKey = subFileInfo.UKey,
-            Network = ConvertIPv4(subFileInfo.IPv4s),
+            Network = ConvertIPv4(subFileInfo.IPv4s is { Count: > 0 } ips ? ips : upload.IPv4s),
             MsgInfoBody = upload.MsgInfo.MsgInfoBody,
             BlockSize = BlockSize,
             Hash = new NTHighwayHash { FileSha1 = [Convert.FromHexString(index.Info.FileSha1)] }
@@ -81,7 +99,9 @@ internal class ImageUploadService : OidbService<ImageUploadEventReq, ImageUpload
 
     protected override Task<ImageUploadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
     {
-        return Task.FromResult(new ImageUploadEventResp(response.Upload.MsgInfo, response.Upload.CompatQMsg, Common.GenerateExt(response.Upload)));
+        var upload = Common.RequireImageUpload(response);
+        var extension = string.IsNullOrEmpty(upload.UKey) ? null : Common.GenerateExt(upload);
+        return Task.FromResult(new ImageUploadEventResp(upload.MsgInfo, upload.CompatQMsg, extension));
     }
 }
 
@@ -113,7 +133,9 @@ internal class ImageGroupUploadService : OidbService<ImageGroupUploadEventReq, I
 
     protected override Task<ImageGroupUploadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
     {
-        return Task.FromResult(new ImageGroupUploadEventResp(response.Upload.MsgInfo, response.Upload.CompatQMsg, Common.GenerateExt(response.Upload)));
+        var upload = Common.RequireImageUpload(response);
+        var extension = string.IsNullOrEmpty(upload.UKey) ? null : Common.GenerateExt(upload);
+        return Task.FromResult(new ImageGroupUploadEventResp(upload.MsgInfo, upload.CompatQMsg, extension));
     }
 }
 
@@ -195,12 +217,12 @@ internal class VideoUploadService : OidbService<VideoUploadEventReq, VideoUpload
         };
         var entity = (VideoEntity)request.Entity;
         ArgumentNullException.ThrowIfNull(entity.ThumbnailEntity);
-        return Task.FromResult(NTV2RichMedia.BuildUploadReq(request.Message, request.Entity, ext, (100, entity.ThumbnailEntity)));
+        return Task.FromResult(NTV2RichMedia.BuildUploadReq(request.Message, request.Entity, ext, (Common.VideoThumbnailType, entity.ThumbnailEntity)));
     }
 
     protected override Task<VideoUploadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
     {
-        return Task.FromResult(new VideoUploadEventResp(response.Upload.MsgInfo, response.Upload.CompatQMsg, Common.GenerateExt(response.Upload), Common.GenerateExt(response.Upload, response.Upload.SubFileInfos[0])));
+        return Task.FromResult(new VideoUploadEventResp(response.Upload.MsgInfo, response.Upload.CompatQMsg, response.Upload.UKey, Common.GenerateVideoThumbnailExt(response.Upload)));
     }
 }
 
@@ -222,11 +244,11 @@ internal class VideoGroupUploadService : OidbService<VideoGroupUploadEventReq, V
         };
         var entity = (VideoEntity)request.Entity;
         ArgumentNullException.ThrowIfNull(entity.ThumbnailEntity);
-        return Task.FromResult(NTV2RichMedia.BuildUploadReq(request.Message, request.Entity, ext, (100, entity.ThumbnailEntity)));
+        return Task.FromResult(NTV2RichMedia.BuildUploadReq(request.Message, request.Entity, ext, (Common.VideoThumbnailType, entity.ThumbnailEntity)));
     }
 
     protected override Task<VideoGroupUploadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
     {
-        return Task.FromResult(new VideoGroupUploadEventResp(response.Upload.MsgInfo, response.Upload.CompatQMsg, Common.GenerateExt(response.Upload), Common.GenerateExt(response.Upload, response.Upload.SubFileInfos[0])));
+        return Task.FromResult(new VideoGroupUploadEventResp(response.Upload.MsgInfo, response.Upload.CompatQMsg, response.Upload.UKey, Common.GenerateVideoThumbnailExt(response.Upload)));
     }
 }

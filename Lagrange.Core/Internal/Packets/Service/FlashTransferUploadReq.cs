@@ -21,7 +21,7 @@ internal partial class FlashTransferUploadBody
     [ProtoMember(4)] public uint End { get; set; } // Start + Size - 1
     [ProtoMember(5)] public byte[] Sha1 { get; set; }
     [ProtoMember(6)] public FlashTransferSha1StateV Sha1StateV { get; set; }
-    [ProtoMember(7)] public byte[] Body { get; set; }
+    [ProtoMember(7)] public ReadOnlyMemory<byte> Body { get; set; }
 }
 
 [ProtoPackable]

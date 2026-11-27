@@ -41,15 +41,17 @@ internal class FetchFriendsService : OidbService<FetchFriendsEventReq, FetchFrie
 
         foreach (var f in response.FriendList)
         {
-            string nickname = f.SubBiz[1].Data[20002];
-            string personalSign = f.SubBiz[1].Data[102];
-            string remark = f.SubBiz[1].Data[103];
-            string qid = f.SubBiz[1].Data[27394];
-
-            var friend = new BotFriend(f.Uin, nickname, f.Uid, remark, personalSign, qid, categoryMap[f.CategoryId])
+            var profile = f.SubBiz?.GetValueOrDefault(1);
+            var text = profile?.Data;
+            var numbers = profile?.NumData;
+            var category = categoryMap.GetValueOrDefault(f.CategoryId)
+                ?? new BotFriendCategory(f.CategoryId, string.Empty, 0, 0);
+            var friend = new BotFriend(f.Uin, text?.GetValueOrDefault(20002) ?? string.Empty, f.Uid,
+                text?.GetValueOrDefault(103) ?? string.Empty, text?.GetValueOrDefault(102) ?? string.Empty,
+                text?.GetValueOrDefault(27394) ?? string.Empty, category)
             {
-                Age = f.SubBiz[1].NumData[20037],
-                Gender = (BotGender)f.SubBiz[1].NumData[20009]
+                Age = numbers?.GetValueOrDefault(20037) ?? 0,
+                Gender = (BotGender)(numbers?.GetValueOrDefault(20009) ?? 0)
             };
             friends.Add(friend);
         }

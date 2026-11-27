@@ -48,17 +48,20 @@ internal class RecordGroupUploadEventResp(MsgInfo info, byte[] compat, NTV2RichM
 internal class VideoUploadEventReq(BotMessage message, RichMediaEntityBase entity)
     : NTV2RichMediaUploadEventReq(message, entity);
 
-internal class VideoUploadEventResp(MsgInfo info, byte[] compat, NTV2RichMediaHighwayExt? ext, NTV2RichMediaHighwayExt? subExt)
-    : NTV2RichMediaUploadEventResp(info, compat, ext)
+internal abstract class VideoMediaUploadResponse(MsgInfo info, byte[] compat, string? uKey, NTV2RichMediaHighwayExt? subExt)
+    : ProtocolEvent
 {
+    public MsgInfo Info { get; } = info;
+    public byte[] Compat { get; } = compat;
+    public string? UKey { get; } = uKey;
     public NTV2RichMediaHighwayExt? SubExt { get; } = subExt;
 }
+
+internal class VideoUploadEventResp(MsgInfo info, byte[] compat, string? uKey, NTV2RichMediaHighwayExt? subExt)
+    : VideoMediaUploadResponse(info, compat, uKey, subExt);
 
 internal class VideoGroupUploadEventReq(BotMessage message, RichMediaEntityBase entity)
     : NTV2RichMediaUploadEventReq(message, entity);
 
-internal class VideoGroupUploadEventResp(MsgInfo info, byte[] compat, NTV2RichMediaHighwayExt? ext, NTV2RichMediaHighwayExt? subExt)
-    : NTV2RichMediaUploadEventResp(info, compat, ext)
-{
-    public NTV2RichMediaHighwayExt? SubExt { get; } = subExt;
-}
+internal class VideoGroupUploadEventResp(MsgInfo info, byte[] compat, string? uKey, NTV2RichMediaHighwayExt? subExt)
+    : VideoMediaUploadResponse(info, compat, uKey, subExt);

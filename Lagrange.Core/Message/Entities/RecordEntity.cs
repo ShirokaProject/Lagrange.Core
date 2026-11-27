@@ -36,7 +36,7 @@ public class RecordEntity : RichMediaEntityBase
 
             if (result.Ext != null)
             {
-                await context.HighwayContext.UploadFile(Stream.Value, message.IsGroup() ? 1008 : 1007, ProtoHelper.Serialize(result.Ext));
+                await context.HighwayContext.UploadRequiredAsync(Stream.Value, message.IsGroup() ? 1008 : 1007, ProtoHelper.Serialize(result.Ext));
             }
         }  
         finally
