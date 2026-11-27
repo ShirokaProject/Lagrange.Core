@@ -186,6 +186,7 @@ internal abstract partial class ClientListener : IClientListener
         if (Interlocked.CompareExchange(ref Session, null, session) == session)
         {
             session.Dispose();
+            OnDisconnect();
         }
     }
 

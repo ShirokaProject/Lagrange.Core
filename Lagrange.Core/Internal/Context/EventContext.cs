@@ -26,16 +26,19 @@ internal class EventContext : IDisposable
     {
         try
         {
+            var token = _context.MessageOperationCancellation;
+            token.ThrowIfCancellationRequested();
             await HandleOutgoingEvent(@event);
             var (frame, attribute) = await _context.ServiceContext.Resolve(@event);
-            var @return = await _context.PacketContext.SendPacket(frame, attribute);
+            var pending = _context.PacketContext.SendPacket(frame, attribute);
+            var @return = token.CanBeCanceled ? await pending.AsTask().WaitAsync(token) : await pending;
             var resolved = await _context.ServiceContext.Resolve(@return);
 
             var result = resolved as T ?? throw new LagrangeException($"The event type is not the same as the expected type. Expected: {typeof(T)}, Actual: {resolved.GetType()}");
             await HandleIncomingEvent(result);
             return result;
         }
-        catch (Exception e) when (e is not LagrangeException)
+        catch (Exception e) when (e is not LagrangeException && !(_context.MessageOperationCancellation.IsCancellationRequested && e is OperationCanceledException))
         {
             throw new LagrangeException("An error occurred while sending the event", e);
         }

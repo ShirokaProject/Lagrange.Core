@@ -10,7 +10,7 @@ internal class ServicePacker(BotContext context) : StructBase(context)
 {
     private static readonly ReadOnlyMemory<byte> EmptyD2Key = new byte[16];
     
-    public ReadOnlyMemory<byte> BuildProtocol12(BinaryPacket sso, ServiceAttribute options)
+    public ReadOnlyMemory<byte> BuildProtocol12(BinaryPacket sso, ServiceAttribute options, int protocol = 12)
     {
         var cipher = options.EncryptType switch
         {
@@ -25,7 +25,7 @@ internal class ServicePacker(BotContext context) : StructBase(context)
         
         writer.EnterLengthBarrier<int>();
         
-        writer.Write(12);
+        writer.Write(protocol);
         writer.Write((byte)options.EncryptType);
         if (options.EncryptType == EncryptType.EncryptD2Key) writer.Write(Keystore.WLoginSigs.D2, Prefix.Int32 | Prefix.WithPrefix);
         else writer.Write(4);

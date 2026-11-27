@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+﻿using System.Collections.Concurrent;
 using System.Text;
 using System.Web;
 using Lagrange.Core.Common;
@@ -74,7 +74,7 @@ internal class WtExchangeLogic : ILogic, IDisposable
     {
         _token = token;
 
-        token.UnsafeRegister(_ =>
+        using var registration = token.UnsafeRegister(_ =>
         {
             _transEmpSource?.TrySetCanceled();
             _captchaSource?.TrySetCanceled();
@@ -116,6 +116,127 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
         _context.SocketContext.Disconnect();
         return true;
+    }
+
+    private async Task<bool> CompleteAndroidLogin(LoginEventResp result)
+    {
+    if (result.State == LoginEventResp.States.PreventByHighRiskOfEnvironment && result.Tlvs.TryGetValue(0x543, out var verification))
+    {
+        var url = ProtoHelper.Deserialize<AndroidVerificationInfo>(verification).Buttons.Actions.Select(x => x.Url)
+            .FirstOrDefault(x => Uri.TryCreate(x, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http");
+        if (url is not null) _context.EventInvoker.PostEvent(new BotNewDeviceVerifyEvent(url));
+    }
+    if (result.State == LoginEventResp.States.CaptchaVerify)
+    {
+        if (result.Tlvs.TryGetValue(0x104, out var tlv104))
+        {
+            _context.Keystore.State.Tlv104 = tlv104;
+            _context.LogDebug(Tag, "Tlv104 received, length: {0}", tlv104.Length);
+        }
+
+        if (result.Tlvs.TryGetValue(0x546, out var tlv546))
+        {
+            _context.Keystore.State.Tlv547 = PowProvider.GenerateTlv547(tlv546);
+            _context.LogDebug(Tag, "Tlv546 received, calculated Tlv547 with length {0}", _context.Keystore.State.Tlv547.Length);
+        }
+
+        string captchaUrl = Encoding.UTF8.GetString(result.Tlvs[0x192]);
+        _context.LogInfo(Tag, "Captcha required, URL: {0}", captchaUrl);
+        var captcha = new TaskCompletionSource<(string, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _captchaSource = captcha;
+        _context.EventInvoker.PostEvent(new BotCaptchaEvent(captchaUrl));
+        var (ticket, _) = await captcha.Task.WaitAsync(_token ?? default);
+        _context.LogInfo(Tag, "Captcha submitted, try to login");
+
+        _token?.ThrowIfCancellationRequested();
+        result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.Captcha) { Ticket = ticket });
+    }
+
+    if (result.State == LoginEventResp.States.DeviceLockViaSmsNewArea)
+    {
+        SaveSmsTokens(result);
+        var challenge = result;
+        _token?.ThrowIfCancellationRequested();
+        result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.FetchSMSCode));
+        // FetchSMSCode may return only changed TLVs. Preserve the
+        // original phone/URL/session tokens without losing updates.
+        PreserveSmsChallenge(result, challenge);
+    }
+
+    // State 160 can also be returned directly by password/captcha.
+    if (result.State == LoginEventResp.States.SmsRequired)
+    {
+        SaveSmsTokens(result);
+        string? url = result.Tlvs.TryGetValue(0x204, out var tlv204) ? Encoding.UTF8.GetString(tlv204) : null;
+        string phone = "";
+        if (result.Tlvs.TryGetValue(0x178, out var tlv178Bytes))
+        {
+            var tlv178 = new BinaryPacket(tlv178Bytes.AsSpan());
+            string countryCode = tlv178.ReadString(Prefix.Int16 | Prefix.LengthOnly);
+            phone = countryCode + "-" + tlv178.ReadString(Prefix.Int16 | Prefix.LengthOnly);
+        }
+
+        var sms = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _smsSource = sms;
+        _context.EventInvoker.PostEvent(new BotSMSEvent(url, phone));
+        string code = await sms.Task.WaitAsync(_token ?? default);
+        result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.SubmitSMSCode) { Code = code });
+    }
+
+    void SaveSmsTokens(LoginEventResp challenge)
+    {
+        if (challenge.Tlvs.TryGetValue(0x104, out var tlv104)) _context.Keystore.State.Tlv104 = tlv104;
+        if (challenge.Tlvs.TryGetValue(0x174, out var tlv174)) _context.Keystore.State.Tlv174 = tlv174;
+    }
+
+    if (result.State == LoginEventResp.States.Success)
+    {
+        ReadWLoginSigs(result.Tlvs);
+
+        _context.EventInvoker.PostEvent(new BotLoginEvent(0, null));
+        _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
+
+        return await Online();
+    }
+    else
+    {
+        _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.RetCode, result.Error);
+        _context.EventInvoker.PostEvent(new BotLoginEvent(result.RetCode, result.Error));
+    }
+        return false;
+    }
+
+    public async Task<bool> LoginWithSms(long uin, CancellationToken token)
+    {
+        if (_context.Config.Protocol is not (Protocols.AndroidPhone or Protocols.AndroidPad))
+            throw new NotSupportedException("Independent SMS login requires AndroidPhone or AndroidPad.");
+        token.ThrowIfCancellationRequested();
+        using var session = new SmsLoginSession(uin);
+        _token = token;
+        _context.Keystore.Uin = 0; // Account identity is resolved by the verified SMS response.
+        _context.Keystore.WLoginSigs.TgtgtKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16);
+        if (!_context.SocketContext.Connected)
+        {
+            await _context.SocketContext.Connect();
+            token.ThrowIfCancellationRequested();
+            _timers[HeartBeatTag].Change(0, 2000);
+        }
+        var result = await SmsLoginFlow.Run(session,
+            async request =>
+            {
+                if (request.Cmd == LoginEventReq.Command.Tgtgt) _context.Keystore.Uin = session.Uin;
+                return await _context.EventContext.SendEvent<LoginEventResp>(request);
+            }, AskCode, token);
+        return await CompleteAndroidLogin(result);
+
+        async Task<string> AskCode(string? url, string phone)
+        {
+            var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _smsSource = pending;
+            _context.EventInvoker.PostEvent(new BotSMSEvent(url, phone));
+            try { return await pending.Task.WaitAsync(token); }
+            finally { if (ReferenceEquals(_smsSource, pending)) _smsSource = null; }
+        }
     }
 
     private async Task<bool> ManualLogin(long uin, string? password)
@@ -183,86 +304,7 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
                 var result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.Tgtgt, password));
 
-                if (result.State == LoginEventResp.States.CaptchaVerify)
-                {
-                    if (result.Tlvs.TryGetValue(0x104, out var tlv104))
-                    {
-                        _context.Keystore.State.Tlv104 = tlv104;
-                        _context.LogDebug(Tag, "Tlv104 received, length: {0}", tlv104.Length);
-                    }
-
-                    if (result.Tlvs.TryGetValue(0x546, out var tlv546))
-                    {
-                        _context.Keystore.State.Tlv547 = PowProvider.GenerateTlv547(tlv546);
-                        _context.LogDebug(Tag, "Tlv546 received, calculated Tlv547 with length {0}", _context.Keystore.State.Tlv547.Length);
-                    }
-
-                    string captchaUrl = Encoding.UTF8.GetString(result.Tlvs[0x192]);
-                    _context.LogInfo(Tag, "Captcha required, URL: {0}", captchaUrl);
-                    _context.EventInvoker.PostEvent(new BotCaptchaEvent(captchaUrl));
-
-                    _captchaSource = new TaskCompletionSource<(string, string)>();
-                    var (ticket, _) = await _captchaSource.Task;
-                    _context.LogInfo(Tag, "Captcha ticket: {0}, try to login", ticket);
-
-                    _token?.ThrowIfCancellationRequested();
-                    result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.Captcha) { Ticket = ticket });
-                }
-
-                if (result.State == LoginEventResp.States.DeviceLockViaSmsNewArea)
-                {
-                    if (result.Tlvs.TryGetValue(0x104, out var tlv104))
-                    {
-                        _context.Keystore.State.Tlv104 = tlv104;
-                        _context.LogDebug(Tag, "Tlv104 received, length: {0}", tlv104.Length);
-                    }
-
-                    if (result.Tlvs.TryGetValue(0x174, out var tlv174))
-                    {
-                        _context.Keystore.State.Tlv174 = tlv174;
-                        _context.LogDebug(Tag, "Tlv174 received, length: {0}", tlv174.Length);
-                    }
-
-                    string? url = null;
-                    if (result.Tlvs.TryGetValue(0x204, out var tlv204)) url = Encoding.UTF8.GetString(tlv204);
-
-                    var tlv178 = new BinaryPacket(result.Tlvs[0x178].AsSpan());
-                    string countryCode = tlv178.ReadString(Prefix.Int16 | Prefix.LengthOnly);
-                    string phone = tlv178.ReadString(Prefix.Int16 | Prefix.LengthOnly);
-
-                    _token?.ThrowIfCancellationRequested();
-                    result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.FetchSMSCode));
-                    if (result.State == LoginEventResp.States.SmsRequired)
-                    {
-                        if (result.Tlvs.TryGetValue(0x104, out var tlv1048))
-                        {
-                            _context.Keystore.State.Tlv104 = tlv1048;
-                            _context.LogDebug(Tag, "Tlv104 received, length: {0}", tlv1048.Length);
-                        }
-
-                        _context.LogInfo(Tag, "SMS Verification required, Phone: {0}-{1} | URL: {2}", countryCode, phone, url);
-                        _context.EventInvoker.PostEvent(new BotSMSEvent(url, $"{countryCode}-{phone}"));
-
-                        _smsSource = new TaskCompletionSource<string>();
-                        string code = await _smsSource.Task;
-                        result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.SubmitSMSCode) { Code = code });
-                    }
-                }
-
-                if (result.State == LoginEventResp.States.Success)
-                {
-                    ReadWLoginSigs(result.Tlvs);
-
-                    _context.EventInvoker.PostEvent(new BotLoginEvent(0, null));
-                    _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
-
-                    return await Online();
-                }
-                else
-                {
-                    _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.RetCode, result.Error);
-                    _context.EventInvoker.PostEvent(new BotLoginEvent(result.RetCode, result.Error));
-                }
+                return await CompleteAndroidLogin(result);
             }
             else
             {
@@ -283,11 +325,13 @@ internal class WtExchangeLogic : ILogic, IDisposable
                         case NTLoginRetCode.LOGIN_ERROR_PROOF_WATER:
                             _context.LogInfo(Tag, "Captcha required, URL: {0}", result.JumpingUrl);
 
+                            var captcha = new TaskCompletionSource<(string, string)>(TaskCreationOptions.RunContinuationsAsynchronously);
+                            _captchaSource = captcha;
                             _context.EventInvoker.PostEvent(new BotCaptchaEvent(result.JumpingUrl));
-                            _captchaSource = new TaskCompletionSource<(string, string)>();
 
-                            string sid = result.JumpingUrl.Split("&sid=")[1].Split("&")[0];
-                            var (ticket, randStr) = await _captchaSource.Task;
+                            string sid = HttpUtility.ParseQueryString(new Uri(result.JumpingUrl).Query)["sid"]
+                                ?? throw new InvalidDataException("Captcha URL has no sid");
+                            var (ticket, randStr) = await captcha.Task.WaitAsync(_token ?? default);
                             result = await _context.EventContext.SendEvent<PasswordLoginEventResp>(new PasswordLoginEventReq(password, (ticket, randStr, sid)));
                             break;
                         case NTLoginRetCode.LOGIN_ERROR_NEW_DEVICE:
@@ -364,6 +408,13 @@ internal class WtExchangeLogic : ILogic, IDisposable
         return (success, result.Message);
     }
 
+    private static void PreserveSmsChallenge(LoginEventResp result, LoginEventResp challenge)
+    {
+        foreach (ushort key in new ushort[] { 0x104, 0x174, 0x178, 0x204 })
+            if (!result.Tlvs.ContainsKey(key) && challenge.Tlvs.TryGetValue(key, out var value))
+                result.Tlvs[key] = value;
+    }
+
     public bool SubmitCaptcha(string ticket, string randStr)
     {
         if (_captchaSource == null) return false;
@@ -393,7 +444,8 @@ internal class WtExchangeLogic : ILogic, IDisposable
                 _context.IsOnline = true;
 
                 _timers[SsoHeartBeatTag].Change(0, 270 * 1000);
-                if (_context.Config.Protocol.IsAndroid()) _timers[ExchangeEmpTag].Change(TimeSpan.Zero, TimeSpan.FromDays(1));
+                if (_context.Config.Protocol.IsAndroid() && _context.Config.AutoReLogin)
+                    _timers[ExchangeEmpTag].Change(TimeSpan.FromDays(1), TimeSpan.FromDays(1));
                 return true;
             }
         }
@@ -490,19 +542,24 @@ internal class WtExchangeLogic : ILogic, IDisposable
     {
         try
         {
-            var result = await _context.EventContext.SendEvent<ExchangeEmpEventResp>(new ExchangeEmpEventReq(ExchangeEmpEventReq.Command.RefreshByA1));
-            if (result.RetCode == 0)
-            {
-                ReadWLoginSigs(result.Tlvs);
-                if (!_context.IsOnline) await Online();
-                _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
-            }
+            await RefreshSession(_token ?? default);
         }
         catch (Exception e)
         {
             _context.LogWarning(Tag, "refresh by a1 failed", e);
         }
     });
+
+    public async Task RefreshSession(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!_context.Config.Protocol.IsAndroid()) throw new NotSupportedException("此续期入口仅用于 Android。");
+        var result = await _context.EventContext.SendEvent<ExchangeEmpEventResp>(new ExchangeEmpEventReq(ExchangeEmpEventReq.Command.RefreshByA1)).AsTask().WaitAsync(token);
+        if (result.RetCode != 0) throw new InvalidOperationException($"Android 凭据续期失败: {result.RetCode}");
+        ReadWLoginSigs(result.Tlvs);
+        if (!_context.IsOnline && !await Online()) throw new InvalidOperationException("续期后注册上线失败。");
+        _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
+    }
 
     private void OnNewDevice(object? state) => Task.Run(async () =>
     {

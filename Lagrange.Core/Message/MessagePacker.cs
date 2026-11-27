@@ -13,7 +13,11 @@ internal class MessagePacker(BotContext context)
 {
     private readonly List<IMessageEntity> _factory = MessageEntityRegistry.Create();
 
-    public async Task<BotMessage> Parse(CommonMessage msg)
+    public Task<BotMessage> Parse(CommonMessage msg) => ParseCoreAsync(msg, allowPartialMedia: false);
+
+    internal Task<BotMessage> ParsePushAsync(CommonMessage msg) => ParseCoreAsync(msg, allowPartialMedia: true);
+
+    private async Task<BotMessage> ParseCoreAsync(CommonMessage msg, bool allowPartialMedia)
     {
         var contentHead = msg.ContentHead;
         var routingHead = msg.RoutingHead;
@@ -32,7 +36,13 @@ internal class MessagePacker(BotContext context)
         if (msg.MessageBody is null)
             return message;
 
-        if (ParsePttRichText(msg.MessageBody.RichText) is { } record)
+        if (contentHead.Type == 529 && msg.MessageBody.MsgContent is { Length: > 0 } fileContent)
+        {
+            var file = ProtoHelper.Deserialize<PrivateFileExtra>(fileContent.Span).File;
+            message.Entities.Add(new PrivateFileEntity { FileId = file.FileUuid, FileName = file.FileName,
+                FileSize = checked((long)file.FileSize), FileHash = file.FileIdCrcMedia });
+        }
+        else if (ParsePttRichText(msg.MessageBody.RichText) is { } record)
         {
             message.Entities.Add(record);
         }
@@ -51,9 +61,29 @@ internal class MessagePacker(BotContext context)
             }
         }
 
-        foreach (var entity in message.Entities)
+        if (allowPartialMedia)
         {
-            await entity.Postprocess(context, message);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await context.RunMessageOperationAsync(async () =>
+            {
+                foreach (var entity in message.Entities)
+                {
+                    if (deadline.IsCancellationRequested) break;
+                    try { await entity.Postprocess(context, message); }
+                    catch (Exception exception) when ((entity is RichMediaEntityBase or MultiMsgEntity) &&
+                        (exception is Lagrange.Core.Exceptions.LagrangeException || deadline.IsCancellationRequested && exception is OperationCanceledException))
+                    {
+                        context.LogWarning(nameof(MessagePacker), "Incoming {0} metadata unavailable: {1}",
+                            null, entity.GetType().Name, exception.GetBaseException().Message);
+                    }
+                }
+                return true;
+            }, deadline.Token);
+        }
+        else
+        {
+            foreach (var entity in message.Entities)
+                await entity.Postprocess(context, message);
         }
 
         return message;
@@ -63,9 +93,11 @@ internal class MessagePacker(BotContext context)
     {
         switch (type)
         {
-            case 166:
-                var friend = await context.CacheContext.ResolveFriend(routingHead.FromUin);
-                return friend ?? new BotFriend(routingHead.FromUin, routingHead.FromUid, string.Empty, string.Empty, string.Empty, string.Empty, null!);
+            case 166 or 208 or 529:
+                context.CacheContext.RememberPrivateMessageUid(routingHead.FromUin, routingHead.FromUid);
+                return context.CacheContext.ResolveCachedFriend(routingHead.FromUin)
+                    ?? new BotFriend(routingHead.FromUin, string.Empty, routingHead.FromUid, string.Empty, string.Empty, string.Empty, null!);
+
 
             case 141:
                 return (await context.CacheContext.ResolveStranger(routingHead.ToUid)).CloneWithSource(routingHead.CommonC2C.FromTinyId);
@@ -86,14 +118,11 @@ internal class MessagePacker(BotContext context)
     {
         switch (type)
         {
-            case 166:
-                var friend = await context.CacheContext.ResolveFriend(routingHead.ToUin);
-                if (friend == null)
-                {
-                    return new BotFriend(routingHead.ToUin, routingHead.ToUid, string.Empty, string.Empty, string.Empty, string.Empty, null!);
-                }
+            case 166 or 208 or 529:
+                context.CacheContext.RememberPrivateMessageUid(routingHead.ToUin, routingHead.ToUid);
+                return context.CacheContext.ResolveCachedFriend(routingHead.ToUin)
+                    ?? new BotFriend(routingHead.ToUin, string.Empty, routingHead.ToUid, string.Empty, string.Empty, string.Empty, null!);
 
-                return friend;
             case 141:
                 return (await context.CacheContext.ResolveStranger(routingHead.ToUid)).CloneWithSource(routingHead.CommonC2C.FromTinyId);
             case 82:

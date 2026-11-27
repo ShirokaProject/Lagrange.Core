@@ -195,6 +195,12 @@ internal partial class NotOnlineFile
 }
 
 [ProtoPackable]
+internal partial class PrivateFileExtra
+{
+    [ProtoMember(1)] public NotOnlineFile File { get; set; } = new();
+}
+
+[ProtoPackable]
 internal partial class Ptt
 {
     [ProtoMember(1)] public uint FileType { get; set; }

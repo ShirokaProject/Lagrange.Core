@@ -250,6 +250,12 @@ internal class OperationLogic(BotContext context) : ILogic
 
     public async Task<(ulong, long)> SendFriendFile(long targetUin, Stream fileStream, string? fileName)
     {
+        var result = await SendFriendFileWithId(targetUin, fileStream, fileName);
+        return (result.Sequence, result.Time);
+    }
+
+    public async Task<(ulong Sequence, long Time, string FileId)> SendFriendFileWithId(long targetUin, Stream fileStream, string? fileName)
+    {
         fileName = ResolveFileName(fileStream, fileName);
 
         var friend = await context.CacheContext.ResolveFriend(targetUin) ?? throw new InvalidTargetException(targetUin);
@@ -313,7 +319,7 @@ internal class OperationLogic(BotContext context) : ILogic
         var sendResult = await context.EventContext.SendEvent<SendMessageEventResp>(new SendFriendFileEventReq(friend, request, result, sequence, random));
         if (sendResult.Result != 0) throw new OperationException(sendResult.Result);
 
-        return (sequence, sendResult.SendTime);
+        return (sequence, sendResult.SendTime, result.FileId);
     }
 
     private static string ResolveFileName(Stream fileStream, string? fileName)

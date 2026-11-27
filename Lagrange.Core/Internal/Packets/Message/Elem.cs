@@ -365,10 +365,19 @@ internal partial class CommonElem
 internal partial class QSmallFaceExtra // PbElem of CommonElem 33
 {
     [ProtoMember(1)] public uint FaceId { get; set; }
+    [ProtoMember(2)] public string Text { get; set; } = "";
+    [ProtoMember(3)] public string CompatText { get; set; } = "";
 }
 
 [ProtoPackable]
 internal partial class QBigFaceExtra // PbElem of CommonElem 37
 {
+    [ProtoMember(1)] public string PackId { get; set; } = "";
+    [ProtoMember(2)] public string StickerId { get; set; } = "";
     [ProtoMember(3)] public uint FaceId { get; set; }
+    [ProtoMember(4)] public uint Field4 { get; set; }
+    [ProtoMember(5)] public uint StickerType { get; set; }
+    [ProtoMember(6)] public string Field6 { get; set; } = "";
+    [ProtoMember(7)] public string Preview { get; set; } = "";
+    [ProtoMember(9)] public uint Field9 { get; set; }
 }

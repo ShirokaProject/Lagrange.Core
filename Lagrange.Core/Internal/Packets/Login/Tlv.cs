@@ -126,16 +126,23 @@ internal ref struct Tlv : IDisposable
         _writer.ExitLengthBarrier<short>(false);
     }
 
-    public void Tlv106Pwd(string password)
+    public void Tlv106Pwd(string password) =>
+        Tlv106Credential(MD5.HashData(Encoding.UTF8.GetBytes(password)), (uint)_keystore.Uin, 1);
+
+    public void Tlv106Sms(Lagrange.Core.Internal.Logic.SmsLoginSession session)
+    {
+        if (!session.Verified || session.Uin != _keystore.Uin) throw new InvalidOperationException("SMS proof has not been verified for this account.");
+        Tlv106Credential(session.PasswordHash, session.Salt, 3);
+    }
+
+    private void Tlv106Credential(byte[] md5, ulong salt, int loginType)
     {
         WriteTlv(0x106);
-
-        var md5 = MD5.HashData(Encoding.UTF8.GetBytes(password));
+        if (md5.Length != 16) throw new ArgumentException("Credential digest must be 16 bytes.");
         
         var keyWriter = new BinaryPacket(stackalloc byte[16 + 4 + 4]);
         keyWriter.Write(md5);
-        keyWriter.Write(0); // empty 4 bytes
-        keyWriter.Write((uint)_keystore.Uin);
+        keyWriter.Write(salt);
         var key = MD5.HashData(keyWriter.CreateReadOnlySpan());
         
         var plainWriter = new BinaryPacket(stackalloc byte[100]);
@@ -154,7 +161,7 @@ internal ref struct Tlv : IDisposable
         plainWriter.Write<byte>(1); // guidAvailable
         plainWriter.Write(_keystore.Guid);
         plainWriter.Write(_appInfo.SubAppId);
-        plainWriter.Write(1); // flag
+        plainWriter.Write(loginType); // 1=password, 3=verified SMS
         plainWriter.Write(_keystore.Uin.ToString(), Prefix.Int16 | Prefix.LengthOnly);
         plainWriter.Write<short>(0);
         _writer.Write(TeaProvider.Encrypt(plainWriter.CreateReadOnlySpan(), key));
@@ -676,6 +683,44 @@ internal ref struct Tlv : IDisposable
         
         _writer.Write(fekitAttach);
         
+        _writer.ExitLengthBarrier<short>(false);
+    }
+
+    public void Tlv542()
+    {
+        WriteTlv(0x542);
+        _writer.Write(new byte[] { 0x4a, 4, 0x60, 1, 0x78, 1, 0x88, 1, 1 });
+        _writer.ExitLengthBarrier<short>(false);
+    }
+
+    public void Tlv108(byte[] ksid)
+    {
+        WriteTlv(0x108);
+        _writer.Write(ksid);
+        _writer.ExitLengthBarrier<short>(false);
+    }
+
+    public void Tlv127(string code, byte[] nonce)
+    {
+        WriteTlv(0x127);
+        _writer.Write<ushort>(0);
+        _writer.Write(code, Prefix.Int16 | Prefix.LengthOnly);
+        _writer.Write(nonce, Prefix.Int16 | Prefix.LengthOnly);
+        _writer.ExitLengthBarrier<short>(false);
+    }
+
+    public void Tlv184(byte[] saltedHash)
+    {
+        if (saltedHash.Length != 16) throw new ArgumentException("Salted proof must be 16 bytes.");
+        WriteTlv(0x184);
+        _writer.Write(saltedHash);
+        _writer.ExitLengthBarrier<short>(false);
+    }
+
+    public void Tlv185()
+    {
+        WriteTlv(0x185);
+        _writer.Write<byte>(1);
         _writer.ExitLengthBarrier<short>(false);
     }
 

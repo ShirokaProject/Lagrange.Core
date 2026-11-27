@@ -13,6 +13,8 @@ internal class MessagingLogic(BotContext context) : ILogic
 
     public Task<BotMessage> Parse(CommonMessage msg) => _packer.Parse(msg);
 
+    internal Task<BotMessage> ParsePushAsync(CommonMessage msg) => _packer.ParsePushAsync(msg);
+
     public Task<CommonMessage> BuildFake(BotMessage msg) => _packer.BuildFake(msg);
 
     public async Task<List<BotMessage>> GetGroupMessage(long groupUin, ulong startSequence, ulong endSequence)
@@ -43,10 +45,10 @@ internal class MessagingLogic(BotContext context) : ILogic
 
     public async Task<BotMessage> SendFriendMessage(long friendUin, MessageChain chain)
     {
-        var friend = await context.CacheContext.ResolveFriend(friendUin) ?? throw new InvalidTargetException(friendUin);
-        var self = await context.CacheContext.ResolveFriend(context.BotUin) ?? throw new InvalidTargetException(context.BotUin);
+        var friend = await ResolvePrivateMessageContact(friendUin);
+        var self = await ResolvePrivateMessageContact(context.BotUin);
         var message = await BuildMessage(chain, self, friend);
-        var result = await context.EventContext.SendEvent<SendMessageEventResp>(new SendMessageEventReq(message));
+        var result = await SubmitMessageAsync(message);
 
         if (result == null) throw new InvalidOperationException();
         if (result.Result != 0) throw new OperationException(result.Result);
@@ -57,11 +59,24 @@ internal class MessagingLogic(BotContext context) : ILogic
         return message;
     }
 
+    private async Task<BotFriend> ResolvePrivateMessageContact(long uin)
+    {
+        var cached = context.CacheContext.ResolveCachedFriend(uin);
+        if (cached is { Uid.Length: > 0 }) return cached;
+
+        var uid = uin == context.BotUin ? context.Keystore.Uid : context.CacheContext.ResolveCachedUid(uin);
+        if (string.IsNullOrEmpty(uid)) uid = context.CacheContext.ResolveCachedUid(uin);
+        if (!string.IsNullOrEmpty(uid))
+            return new BotFriend(uin, string.Empty, uid, string.Empty, string.Empty, string.Empty, null!);
+
+        return await context.CacheContext.ResolveFriend(uin) ?? throw new InvalidTargetException(uin);
+    }
+
     public async Task<BotMessage> SendGroupMessage(long groupUin, MessageChain chain)
     {
         var (group, self) = await context.CacheContext.ResolveMember(groupUin, context.BotUin) ?? throw new InvalidTargetException(context.BotUin, groupUin);
         var message = await BuildMessage(chain, self, group);
-        var result = await context.EventContext.SendEvent<SendMessageEventResp>(new SendMessageEventReq(message));
+        var result = await SubmitMessageAsync(message);
 
         if (result == null) throw new InvalidOperationException();
         if (result.Result != 0) throw new OperationException(result.Result);
@@ -70,6 +85,17 @@ internal class MessagingLogic(BotContext context) : ILogic
         message.Time = result.SendTime;
 
         return message;
+    }
+
+    private async ValueTask<SendMessageEventResp> SubmitMessageAsync(BotMessage message)
+    {
+        var trace = System.Diagnostics.Activity.Current;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var result = await context.EventContext.SendEvent<SendMessageEventResp>(new SendMessageEventReq(message));
+        if (trace is not null)
+            context.LogDebug(nameof(MessagingLogic), "trace={0} QQ send response code={1} elapsed_ms={2:F0}",
+                trace.TraceId, result?.Result, System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        return result!;
     }
 
     public Task RecallMessage(BotMessage message)

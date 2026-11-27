@@ -48,10 +48,13 @@ internal class LoginServiceAndroid : BaseService<LoginEventReq, LoginEventResp>
 
         return input.Cmd switch
         {
-            LoginEventReq.Command.Tgtgt =>  await _packet.Value.BuildOicq09Android(input.Password),
+            LoginEventReq.Command.Tgtgt =>  await _packet.Value.BuildOicq09Android(input.Password, input.Sms),
             LoginEventReq.Command.Captcha => await _packet.Value.BuildOicq02Android(input.Ticket),
             LoginEventReq.Command.FetchSMSCode => await _packet.Value.BuildOicq08Android(),
             LoginEventReq.Command.SubmitSMSCode => await _packet.Value.BuildOicq07Android(input.Code),
+            LoginEventReq.Command.SmsLoginAccount => await _packet.Value.BuildSmsAccount(input.Sms ?? throw new InvalidOperationException("SMS session missing")),
+            LoginEventReq.Command.SmsLoginSend => await _packet.Value.BuildSmsSend(input.Sms ?? throw new InvalidOperationException("SMS session missing")),
+            LoginEventReq.Command.SmsLoginVerify => await _packet.Value.BuildSmsVerify(input.Sms ?? throw new InvalidOperationException("SMS session missing"), input.Code),
             _ => throw new ArgumentOutOfRangeException(nameof(input), $"Unknown command: {input.Cmd}")
         };
     }
@@ -84,7 +87,7 @@ file static class Common
             string errorTitle = errorReader.ReadString(Prefix.Int16 | Prefix.LengthOnly);
             string errorMessage = errorReader.ReadString(Prefix.Int16 | Prefix.LengthOnly);
             
-            return new LoginEventResp(state, (errorTitle, errorMessage));
+            return new LoginEventResp(state, (errorTitle, errorMessage)) { Tlvs = tlvs };
         }
 
         if (tlvs.TryGetValue(0x119, out var tgtgt))

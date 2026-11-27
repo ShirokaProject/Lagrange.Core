@@ -9,7 +9,10 @@ internal class LoginEventReq(LoginEventReq.Command cmd, string password = "") : 
         Tgtgt = 0x09,
         Captcha = 0x02,
         FetchSMSCode = 0x08,
-        SubmitSMSCode = 0x07
+        SubmitSMSCode = 0x07,
+        SmsLoginAccount = 0x11,
+        SmsLoginVerify = 0x12,
+        SmsLoginSend = 0x13
     }
     
     public Command Cmd { get; } = cmd;
@@ -19,6 +22,7 @@ internal class LoginEventReq(LoginEventReq.Command cmd, string password = "") : 
     public string Ticket { get; init; } = string.Empty;
     
     public string Code { get; init; } = string.Empty;
+    public Lagrange.Core.Internal.Logic.SmsLoginSession? Sms { get; init; }
 }
 
 internal class LoginEventResp : ProtocolEvent

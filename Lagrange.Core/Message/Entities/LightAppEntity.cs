@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Lagrange.Core.Internal.Packets.Message;
-using Lagrange.Core.Utility.Binary;
 using Lagrange.Core.Utility.Compression;
 
 namespace Lagrange.Core.Message.Entities;
@@ -23,9 +22,7 @@ public class LightAppEntity : IMessageEntity
     
     Elem[] IMessageEntity.Build()
     {
-        using var payload = new BinaryPacket();
-        payload.Write<byte>(0x01);
-        payload.Write(ZCompression.ZCompress(Encoding.UTF8.GetBytes(Payload)));
+        var payload = ZCompression.ZCompress(Payload, [0x01]);
 
         return new Elem[]
         {
@@ -33,7 +30,7 @@ public class LightAppEntity : IMessageEntity
             {
                 LightAppElem = new LightAppElem
                 {
-                    BytesData = payload.ToArray()
+                    BytesData = payload
                 }
             }
         };

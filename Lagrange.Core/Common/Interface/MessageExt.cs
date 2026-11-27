@@ -30,6 +30,9 @@ public static class MessageExt
     public static Task<(ulong Sequence, long Time)> SendFriendFile(this BotContext context, long targetUin, Stream fileStream, string? fileName = null)
         => context.EventContext.GetLogic<OperationLogic>().SendFriendFile(targetUin, fileStream, fileName);
 
+    public static Task<(ulong Sequence, long Time, string FileId)> SendFriendFileWithId(this BotContext context, long targetUin, Stream fileStream, string? fileName = null)
+        => context.EventContext.GetLogic<OperationLogic>().SendFriendFileWithId(targetUin, fileStream, fileName);
+
     public static Task<string> SendGroupFile(this BotContext context, long groupUin, Stream fileStream, string? fileName = null, string parentDirectory = "/")
         => context.EventContext.GetLogic<OperationLogic>().SendGroupFile(groupUin, fileStream, fileName, parentDirectory);
 

@@ -17,11 +17,15 @@ internal class SsoPacker(BotContext context) : StructBase(context)
     public BinaryPacket BuildProtocol12(BotSsoPacket sso, SsoSecureInfo? secInfo)
     {
         var head = new BinaryPacket(stackalloc byte[0x200]);
+        var legacy = _context.Config.Protocol.IsAndroid() && AppInfo.WtLoginSsoProtocol == 10 &&
+                     sso.Command.StartsWith("wtlogin.", StringComparison.Ordinal);
         
         head.Write(sso.Sequence); // sequence
         head.Write(AppInfo.SubAppId); // subAppId
-        head.Write(2052); // unknown
-        head.Write([0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        head.Write(legacy ? AppInfo.SubAppId : 2052);
+        head.Write(legacy
+            ? new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 }
+            : new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
         head.Write(Keystore.WLoginSigs.A2, Prefix.Int32 | Prefix.WithPrefix); // tgt
         head.Write(sso.Command, Prefix.Int32 | Prefix.WithPrefix); // command
         head.Write(ReadOnlySpan<byte>.Empty, Prefix.Int32 | Prefix.WithPrefix); // message_cookies

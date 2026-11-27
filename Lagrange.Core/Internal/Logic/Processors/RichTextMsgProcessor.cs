@@ -1,4 +1,4 @@
-﻿using System.Text.Json;
+using System.Text.Json;
 using System.Web;
 using Lagrange.Core.Common.Entity;
 using Lagrange.Core.Events.EventArgs;
@@ -10,14 +10,16 @@ namespace Lagrange.Core.Internal.Logic.Processors;
 
 [MsgPushProcessor(MsgType.GroupMessage)]
 [MsgPushProcessor(MsgType.PrivateMessage)]
+[MsgPushProcessor((MsgType)208)]
+[MsgPushProcessor((MsgType)529)]
 [MsgPushProcessor(MsgType.TempMessage)]
 internal class RichTextMsgProcessor : MsgPushProcessorBase
 {
     internal override async ValueTask<bool> Handle(BotContext context, MsgType msgType, int subType, PushMessageEvent msgEvt, ReadOnlyMemory<byte>? content)
     {
-        var message = await context.EventContext.GetLogic<MessagingLogic>().Parse(msgEvt.MsgPush.CommonMessage);
+        var message = await context.EventContext.GetLogic<MessagingLogic>().ParsePushAsync(msgEvt.MsgPush.CommonMessage);
 
-        if (message.Entities.Count > 0 && message.Entities[0] is LightAppEntity app && TryHandleLightApp(context, message, app)) return true;
+        if (message.Entities.Count > 0 && message.Entities[0] is LightAppEntity app) TryHandleLightApp(context, message, app);
 
         context.EventInvoker.PostEvent(new BotMessageEvent(message, msgEvt.Raw));
         return true;
@@ -25,7 +27,7 @@ internal class RichTextMsgProcessor : MsgPushProcessorBase
 
     private bool TryHandleLightApp(BotContext context, BotMessage message, LightAppEntity app)
     {
-        if ((app.AppName == "com.tencent.qun.invite" || app.AppName == "com.tencent.qun.invite") && TryHandleQunInvite(context, message, app)) return true;
+        if ((app.AppName == "com.tencent.qun.invite" || app.AppName == "com.tencent.tuwen.lua") && TryHandleQunInvite(context, message, app)) return true;
 
         return false;
     }

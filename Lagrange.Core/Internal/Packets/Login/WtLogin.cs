@@ -1,10 +1,12 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using Lagrange.Core.Common;
 using Lagrange.Core.Internal.Packets.Struct;
 using Lagrange.Core.Utility.Binary;
 using Lagrange.Core.Utility.Cryptography;
+using Lagrange.Core.Utility.Extension;
 
 namespace Lagrange.Core.Internal.Packets.Login;
 
@@ -13,13 +15,30 @@ internal class WtLogin : StructBase
     private static readonly byte[] ServerPublicKey = [0x04, 0x92, 0x8D, 0x88, 0x50, 0x67, 0x30, 0x88, 0xB3, 0x43, 0x26, 0x4E, 0x0C, 0x6B, 0xAC, 0xB8, 0x49, 0x6D, 0x69, 0x77, 0x99, 0xF3, 0x72, 0x11, 0xDE, 0xB2, 0x5B, 0xB7, 0x39, 0x06, 0xCB, 0x08, 0x9F, 0xEA, 0x96, 0x39, 0xB4, 0xE0, 0x26, 0x04, 0x98, 0xB5, 0x1A, 0x99, 0x2D, 0x50, 0x81, 0x3D, 0xA8];
 
     private readonly byte[] _shareKey;
+
+    private readonly EcdhProvider? _androidEcdh;
+    private byte[] _androidRandomKey = [];
     
     private readonly BotContext _context;
     
     public WtLogin(BotContext context) : base(context)
     {
         _context = context;
-        _shareKey = Keystore.Secp192K1.KeyExchange(ServerPublicKey, true);
+        if (context.Config.Protocol.IsAndroid() && AppInfo.WtLoginPublicKey is { } serverKey)
+        {
+            var publicKey = Convert.FromHexString(serverKey);
+            if (publicKey.Length != 65 || publicKey[0] != 4 || AppInfo.WtLoginKeyVersion == 0)
+                throw new InvalidDataException("Invalid Android WtLogin public key or key version.");
+            using var validation = ECDiffieHellman.Create();
+            validation.ImportParameters(new ECParameters
+            {
+                Curve = ECCurve.NamedCurves.nistP256,
+                Q = new ECPoint { X = publicKey[1..33], Y = publicKey[33..65] }
+            });
+            _androidEcdh = new EcdhProvider(EllipticCurve.Prime256V1);
+            _shareKey = _androidEcdh.KeyExchange(publicKey, true);
+        }
+        else _shareKey = Keystore.Secp192K1.KeyExchange(ServerPublicKey, true);
     }
     
     public ReadOnlyMemory<byte> BuildTransEmp31(byte[]? unusualSig)
@@ -161,7 +180,7 @@ internal class WtLogin : StructBase
         return BuildPacket(0x810, tlvs.CreateReadOnlySpan());
     }
     
-    public async Task<ReadOnlyMemory<byte>> BuildOicq09Android(string password)
+    public async Task<ReadOnlyMemory<byte>> BuildOicq09Android(string password, Lagrange.Core.Internal.Logic.SmsLoginSession? sms = null)
     {
         var sign = (AndroidBotSignProvider)_context.PacketContext.SignProvider;
         var energy = await sign.GetEnergy(_context.BotUin, "810_9");
@@ -171,10 +190,12 @@ internal class WtLogin : StructBase
         
         tlvs.Tlv018Android();
         tlvs.Tlv001();
-        tlvs.Tlv106Pwd(password);
+        if (sms is null) tlvs.Tlv106Pwd(password);
+        else tlvs.Tlv106Sms(sms);
         tlvs.Tlv116();
         tlvs.Tlv100Android((uint)AppInfo.SdkInfo.MainSigMap);
         tlvs.Tlv107Android();
+        if (sms is not null) tlvs.Tlv104(sms.Token);
         tlvs.Tlv142();
         tlvs.Tlv144Report(false);
         tlvs.Tlv145();
@@ -187,6 +208,7 @@ internal class WtLogin : StructBase
         tlvs.Tlv188();
         tlvs.Tlv191(0x82);
         tlvs.Tlv177();
+        if (sms is not null) tlvs.Tlv185();
         tlvs.Tlv516();
         tlvs.Tlv521Android();
         tlvs.Tlv525();
@@ -196,6 +218,55 @@ internal class WtLogin : StructBase
         tlvs.Tlv553(attach);
         // 542 smsExtraData
         
+        return BuildPacket(0x810, tlvs.CreateReadOnlySpan());
+    }
+
+    public async Task<ReadOnlyMemory<byte>> BuildSmsAccount(Lagrange.Core.Internal.Logic.SmsLoginSession session)
+    {
+        var sign = (AndroidBotSignProvider)_context.PacketContext.SignProvider;
+        var attach = await sign.GetDebugXwid(session.Uin, "810_11");
+        using var tlvs = new Tlv(0x11, _context);
+        tlvs.Tlv100Android((uint)AppInfo.SdkInfo.MainSigMap);
+        if (Keystore.WLoginSigs.Ksid.Length != 0) tlvs.Tlv108(Keystore.WLoginSigs.Ksid);
+        tlvs.Tlv109();
+        tlvs.Tlv52D();
+        tlvs.Tlv008();
+        tlvs.Tlv142();
+        tlvs.Tlv145();
+        tlvs.Tlv154();
+        tlvs.Tlv112(session.Uin.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
+        tlvs.Tlv116();
+        tlvs.Tlv521Android();
+        tlvs.Tlv553(attach);
+        return BuildPacket(0x810, tlvs.CreateReadOnlySpan());
+    }
+
+    public async Task<ReadOnlyMemory<byte>> BuildSmsSend(Lagrange.Core.Internal.Logic.SmsLoginSession session)
+    {
+        var sign = (AndroidBotSignProvider)_context.PacketContext.SignProvider;
+        var attach = await sign.GetDebugXwid(session.Uin, "810_13");
+        using var tlvs = new Tlv(0x13, _context);
+        tlvs.Tlv104(session.Token);
+        tlvs.Tlv008();
+        tlvs.Tlv116();
+        tlvs.Tlv521Android();
+        tlvs.Tlv553(attach);
+        return BuildPacket(0x810, tlvs.CreateReadOnlySpan());
+    }
+
+    public async Task<ReadOnlyMemory<byte>> BuildSmsVerify(Lagrange.Core.Internal.Logic.SmsLoginSession session, string code)
+    {
+        var sign = (AndroidBotSignProvider)_context.PacketContext.SignProvider;
+        var attach = await sign.GetDebugXwid(session.Uin, "810_12");
+        using var tlvs = new Tlv(0x12, _context);
+        tlvs.Tlv104(session.Token);
+        tlvs.Tlv008();
+        tlvs.Tlv127(code, session.Nonce);
+        tlvs.Tlv184(session.SaltedHash());
+        tlvs.Tlv116();
+        tlvs.Tlv521Android();
+        tlvs.Tlv142();
+        tlvs.Tlv553(attach);
         return BuildPacket(0x810, tlvs.CreateReadOnlySpan());
     }
 
@@ -214,7 +285,7 @@ internal class WtLogin : StructBase
         if (Keystore.State.Tlv547 is { } tlv547) tlvs.Tlv547(tlv547);
         tlvs.Tlv544(energy);
         tlvs.Tlv553(attach);
-        // 542 smsExtraData
+        tlvs.Tlv542();
         
         return BuildPacket(0x810, tlvs.CreateReadOnlySpan());
     }
@@ -327,6 +398,9 @@ internal class WtLogin : StructBase
         EncryptMethod method = EncryptMethod.EM_ECDH_ST,
         bool useWtSession = false) // corrected
     {
+        if (_androidEcdh is not null && !useWtSession &&
+            method is EncryptMethod.EM_ECDH or EncryptMethod.EM_ECDH_ST)
+            return BuildAndroidPacket(command, payload);
         ReadOnlySpan<byte> key;
 
         switch (method)
@@ -366,6 +440,35 @@ internal class WtLogin : StructBase
         
         writer.ExitLengthBarrier<short>(true, 1);
 
+        return writer.ToArray();
+    }
+
+    private ReadOnlyMemory<byte> BuildAndroidPacket(short command, scoped ReadOnlySpan<byte> payload)
+    {
+        var cipher = TeaProvider.Encrypt(payload, _shareKey);
+        _androidRandomKey = RandomNumberGenerator.GetBytes(16);
+        using var writer = new BinaryPacket(cipher.Length + 128);
+        writer.Write((byte)2);
+        writer.EnterLengthBarrier<short>();
+        writer.Write((short)8001);
+        writer.Write(command);
+        writer.Write((short)1);
+        writer.Write((uint)Keystore.Uin);
+        writer.Write((byte)3);
+        writer.Write((byte)(command == 0x812 ? 7 : 135));
+        writer.Write((byte)0);
+        writer.Write(2);
+        writer.Write((int)AppInfo.AppClientVersion);
+        writer.Write(0);
+        writer.Write((byte)2);
+        writer.Write((byte)1);
+        writer.Write(_androidRandomKey);
+        writer.Write((ushort)0x131);
+        writer.Write(AppInfo.WtLoginKeyVersion);
+        writer.Write(_androidEcdh!.PackPublic(false), Prefix.Int16 | Prefix.LengthOnly);
+        writer.Write(cipher);
+        writer.Write((byte)3);
+        writer.ExitLengthBarrier<short>(true, 1);
         return writer.ToArray();
     }
 
@@ -425,6 +528,7 @@ internal class WtLogin : StructBase
 
     public ReadOnlySpan<byte> Parse(ReadOnlySpan<byte> input, out ushort command)
     {
+        if (_androidEcdh is not null) return ParseAndroid(input, out command);
         var reader = new BinaryPacket(input);
         
         byte header = reader.Read<byte>();
@@ -469,6 +573,31 @@ internal class WtLogin : StructBase
         var span = MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(encrypted), encrypted.Length);
         TeaProvider.Decrypt(span, span, key);
         return TeaProvider.CreateDecryptSpan(span);
+    }
+
+    private ReadOnlySpan<byte> ParseAndroid(ReadOnlySpan<byte> input, out ushort command)
+    {
+        if (input.Length < 18 || input[0] != 2 || input[^1] != 3 ||
+            BinaryPrimitives.ReadUInt16BigEndian(input[1..]) != input.Length)
+            throw new InvalidDataException("Invalid Android WtLogin response frame.");
+        command = BinaryPrimitives.ReadUInt16BigEndian(input[5..]);
+        var encrypted = input[16..^1];
+        var flag = BinaryPrimitives.ReadUInt16BigEndian(input[13..]);
+        if (flag != 1) return TeaProvider.Decrypt(encrypted, _shareKey);
+        if (_androidRandomKey.Length != 16) throw new InvalidDataException("Android WtLogin request key is unavailable.");
+        var outer = TeaProvider.Decrypt(encrypted, _androidRandomKey);
+        var reader = new BinaryPacket(outer.AsSpan());
+        var publicKey = reader.ReadBytes(Prefix.Int16 | Prefix.LengthOnly);
+        if (publicKey.Length != 65 || publicKey[0] != 4)
+            throw new InvalidDataException("Invalid Android WtLogin response public key.");
+        using var validation = ECDiffieHellman.Create();
+        validation.ImportParameters(new ECParameters
+        {
+            Curve = ECCurve.NamedCurves.nistP256,
+            Q = new ECPoint { X = publicKey[1..33].ToArray(), Y = publicKey[33..65].ToArray() }
+        });
+        var key = _androidEcdh!.KeyExchange(publicKey.ToArray(), true);
+        return TeaProvider.Decrypt(reader.ReadBytes(), key);
     }
 
     public ReadOnlySpan<byte> ParseCode2dPacket(ReadOnlySpan<byte> input, out ushort command)

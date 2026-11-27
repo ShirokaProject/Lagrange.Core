@@ -89,4 +89,20 @@ public static class OperationExt
 
     public static Task<bool> SetBotAvatar(this BotContext context, Stream stream) =>
         context.HighwayContext.UploadFile(stream, 90, Array.Empty<byte>());
+
+    public static Task<bool> SetGroupAvatar(this BotContext context, long groupUin, Stream stream)
+    {
+        if (groupUin <= 0) throw new ArgumentOutOfRangeException(nameof(groupUin));
+        var extra = Utility.ProtoHelper.Serialize(new Internal.Packets.Service.GroupAvatarExtra
+        {
+            Type = 101, Group = (ulong)groupUin, Info = new Internal.Packets.Service.GroupAvatarExtraInfo { Value = 1 }, Flag5 = 3, Flag6 = 1
+        });
+        return context.HighwayContext.UploadFile(stream, 3000, extra);
+    }
+
+    public static Task<BotStranger> FetchStrangerByUid(this BotContext context, string uid) =>
+        context.CacheContext.ResolveStranger(uid);
+
+    public static string? GetCachedContactUid(this BotContext context, long uin) =>
+        context.CacheContext.ResolveCachedUid(uin);
 }

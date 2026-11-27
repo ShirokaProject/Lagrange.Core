@@ -53,6 +53,14 @@ internal class CacheContext(BotContext context)
         return _categories.Values.ToList();
     }
 
+    public BotFriend? ResolveCachedFriend(long uin) => Volatile.Read(ref _friends)?.FirstOrDefault(friend => friend.Uin == uin);
+
+    public void RememberPrivateMessageUid(long uin, string? uid)
+    {
+        if (uin > 0 && !string.IsNullOrEmpty(uid))
+            _uinToUid[uin] = uid;
+    }
+
     public async Task<BotFriend?> ResolveFriend(long uin)
     {
         if (_friends == null) Interlocked.Exchange(ref _friends, await FetchFriends());

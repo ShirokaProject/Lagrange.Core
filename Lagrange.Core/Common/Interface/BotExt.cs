@@ -5,11 +5,17 @@ namespace Lagrange.Core.Common.Interface;
 
 public static class BotExt
 {
+    public static Task RefreshSession(this BotContext context, CancellationToken token = default) =>
+        context.EventContext.GetLogic<WtExchangeLogic>().RefreshSession(token);
     public static Task<bool> Login(this BotContext context, long uin, string password, CancellationToken token = default) =>
         context.EventContext.GetLogic<WtExchangeLogic>().Login(uin, password, token);
     
     public static Task<bool> Login(this BotContext context, CancellationToken token = default) =>
         context.EventContext.GetLogic<WtExchangeLogic>().Login(0, null, token);
+
+    /// <summary>Start Android SMS login without supplying the QQ password.</summary>
+    public static Task<bool> LoginWithSms(this BotContext context, long uin, CancellationToken token = default) =>
+        context.EventContext.GetLogic<WtExchangeLogic>().LoginWithSms(uin, token);
 
     /// <summary>Restore saved session tickets without falling back to password or QR login.</summary>
     public static Task<bool> LoginWithSession(this BotContext context, CancellationToken token = default) =>

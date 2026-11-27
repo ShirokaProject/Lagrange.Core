@@ -1,14 +1,15 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using Lagrange.Core.Common;
 using Lagrange.Core.Common.Entity;
 using Lagrange.Core.Internal.Packets.Struct;
 using Lagrange.Core.Services;
+using Lagrange.Core.Utility.Extension;
 
 namespace Lagrange.Core.Internal.Context;
 
 internal class PacketContext
 {
-    private readonly ConcurrentDictionary<int, SsoPacketValueTaskSource> _pendingTasks = new();
+    private readonly ConcurrentDictionary<int, PendingRequest> _pendingTasks = new();
 
     private readonly BotKeystore _keystore;
     private readonly SsoPacker _ssoPacker;
@@ -37,29 +38,40 @@ internal class PacketContext
 
     public ValueTask<BotSsoPacket> SendPacket(BotSsoPacket packet, ServiceAttribute options)
     {
-        var tcs = new SsoPacketValueTaskSource();
-        _pendingTasks.TryAdd(packet.Sequence, tcs);
+        var token = _context.MessageOperationCancellation;
+        token.ThrowIfCancellationRequested();
+        var pending = new PendingRequest(this, packet.Sequence);
+        if (!_pendingTasks.TryAdd(packet.Sequence, pending))
+        {
+            pending.Dispose();
+            throw new InvalidOperationException("Duplicate QQ request sequence.");
+        }
+        pending.Start();
 
         Task.Run(async () => // Schedule the task to the ThreadPool
         {
             try
             {
+                token.ThrowIfCancellationRequested();
                 ReadOnlyMemory<byte> frame;
 
                 switch (options.RequestType)
                 {
                     case RequestType.D2Auth:
                     {
+                        var protocol = _context.Config.Protocol.IsAndroid() &&
+                                       packet.Command.StartsWith("wtlogin.", StringComparison.Ordinal)
+                            ? _context.AppInfo.WtLoginSsoProtocol : 12;
                         if (SignProvider.IsWhiteListCommand(packet.Command))
                         {
                             var secInfo = await SignProvider.GetSecSign(_keystore.Uin, packet.Command, packet.Sequence, packet.Data);
                             var sso = _ssoPacker.BuildProtocol12(packet, secInfo);
-                            frame = _servicePacker.BuildProtocol12(sso, options);
+                            frame = _servicePacker.BuildProtocol12(sso, options, protocol);
                         }
                         else
                         {
                             var sso = _ssoPacker.BuildProtocol12(packet, null);
-                            frame = _servicePacker.BuildProtocol12(sso, options);
+                            frame = _servicePacker.BuildProtocol12(sso, options, protocol);
                         }
 
                         break;
@@ -85,18 +97,65 @@ internal class PacketContext
                     }
                 }
 
-                await _context.SocketContext.Send(frame);
+                token.ThrowIfCancellationRequested();
+                if (await _context.SocketContext.Send(frame) <= 0) throw new IOException("QQ socket is disconnected.");
             }
             catch (Exception e)
             {
                 if (_pendingTasks.TryRemove(packet.Sequence, out var tcs))
                 {
-                    tcs.SetException(e);
+                    tcs.Dispose();
+                    tcs.Source.SetException(e);
                 }
             }
         });
 
-        return new ValueTask<BotSsoPacket>(tcs, 0);
+        return new ValueTask<BotSsoPacket>(pending.Source, 0);
+    }
+
+    private sealed class PendingRequest : IDisposable
+    {
+        internal readonly SsoPacketValueTaskSource Source = new();
+        private readonly Timer _expiry;
+        private readonly object _gate = new();
+        private bool _completed;
+
+        internal PendingRequest(PacketContext owner, int sequence)
+        {
+            _expiry = new Timer(_ =>
+            {
+                if (owner._pendingTasks.TryRemove(new KeyValuePair<int, PendingRequest>(sequence, this)))
+                {
+                    Dispose();
+                    Source.SetException(new TimeoutException($"QQ request timed out (sequence {sequence})."));
+                }
+            }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        }
+
+        internal void Start()
+        {
+            lock (_gate)
+                if (!_completed) _expiry.Change(TimeSpan.FromSeconds(30), Timeout.InfiniteTimeSpan);
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                _completed = true;
+                _expiry.Dispose();
+            }
+        }
+    }
+
+    internal void FailPending(Exception error)
+    {
+        foreach (var (sequence, _) in _pendingTasks)
+            if (_pendingTasks.TryRemove(sequence, out var pending))
+            {
+                pending.Dispose();
+                pending.Source.SetException(error);
+            }
     }
 
     public void DispatchPacket(ReadOnlySpan<byte> buffer)
@@ -106,14 +165,15 @@ internal class PacketContext
 
         if (_pendingTasks.TryRemove(sso.Sequence, out var tcs))
         {
+            tcs.Dispose();
             if (sso is { RetCode: not 0, Extra: var extra })
             {
                 string msg = $"Packet '{sso.Command}' returns {sso.RetCode} with seq: {sso.Sequence}, extra: {extra}";
-                tcs.SetException(new InvalidOperationException(msg));
+                tcs.Source.SetException(new InvalidOperationException(msg));
             }
             else
             {
-                tcs.SetResult(sso);
+                tcs.Source.SetResult(sso);
             }
         }
         else

@@ -4,6 +4,8 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using Lagrange.Core.Common;
 using Lagrange.Core.Internal.Network;
+using Lagrange.Core.Common.Interface;
+using Lagrange.Core.Events.EventArgs;
 
 namespace Lagrange.Core.Internal.Context;
 
@@ -20,6 +22,9 @@ internal class SocketContext : IClientListener, IDisposable
     private readonly BotConfig _config;
     
     private readonly BotContext _context;
+    private readonly CancellationTokenSource _lifetime = new();
+    private bool _intentionalDisconnect;
+    private int _reconnecting;
     
     public SocketContext(BotContext context)
     {
@@ -34,17 +39,47 @@ internal class SocketContext : IClientListener, IDisposable
 
     public void OnDisconnect()
     {
-        
+        _context.PacketContext.FailPending(new IOException("QQ socket disconnected."));
+        var wasOnline = _context.IsOnline;
+        _context.IsOnline = false;
+        if (_intentionalDisconnect || _lifetime.IsCancellationRequested || !wasOnline) return;
+        _context.EventInvoker.PostEvent(new BotOfflineEvent(BotOfflineEvent.Reasons.Disconnected, null));
+        if (!_config.AutoReconnect || Interlocked.CompareExchange(ref _reconnecting, 1, 0) != 0) return;
+        _ = Reconnect();
+    }
+
+    private async Task Reconnect()
+    {
+        try
+        {
+            for (var attempt = 0; attempt < 6 && !_lifetime.IsCancellationRequested; attempt++)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(30, 1 << attempt)), _lifetime.Token);
+                try
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(40));
+                    if (await _context.LoginWithSession(timeout.Token)) return;
+                }
+                catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return; }
+                catch (Exception e) { _context.LogWarning(Tag, "Session reconnect attempt {0} failed: {1}", null, attempt + 1, e.GetType().Name); }
+                _client.Disconnect();
+            }
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        finally { Interlocked.Exchange(ref _reconnecting, 0); }
     }
 
     public void OnSocketError(Exception e, ReadOnlyMemory<byte> data)
     {
-        
+        if (!_intentionalDisconnect && !_lifetime.IsCancellationRequested)
+            _context.LogWarning(Tag, "Socket error: {0}", null, e.GetType().Name);
     }
     
     public async Task<bool> Connect()
     {
         if (_client.Connected) return true;
+        _intentionalDisconnect = false;
         
         var servers = await ResolveDns();
         if (_config.GetOptimumServer) await SortServers(servers);
@@ -56,7 +91,7 @@ internal class SocketContext : IClientListener, IDisposable
         return connected;
     }
     
-    public void Disconnect() => _client.Disconnect();
+    public void Disconnect() { _intentionalDisconnect = true; _client.Disconnect(); }
     
     public ValueTask<int> Send(ReadOnlyMemory<byte> packet) => _client.Send(packet);
     
@@ -92,6 +127,9 @@ internal class SocketContext : IClientListener, IDisposable
     
     public void Dispose()
     {
+        _intentionalDisconnect = true;
+        _lifetime.Cancel();
+        _context.PacketContext.FailPending(new ObjectDisposedException(nameof(SocketContext)));
         _client.Disconnect();
     }
 }

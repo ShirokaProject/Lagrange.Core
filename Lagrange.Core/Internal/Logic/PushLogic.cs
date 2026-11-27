@@ -19,6 +19,12 @@ internal class PushLogic(BotContext ctx) : ILogic
         var hasContent = msgEvt.MsgPush.CommonMessage.MessageBody?.MsgContent is not null;
         var content = msgEvt.MsgPush.CommonMessage.MessageBody?.MsgContent;
 
+        if (content is { Length: > 0 } extra &&
+            ((int)msgType is 44 or 34 || msgType == MsgType.Event0x210 && subType is 39 or 290 ||
+             msgType == MsgType.Event0x2DC && subType is 12 or 16 or 21))
+            ctx.EventInvoker.PostEvent(new Lagrange.Core.Events.EventArgs.BotExtendedNoticeEvent((int)msgType, subType,
+                msgEvt.MsgPush.CommonMessage.RoutingHead.FromUin, extra.ToArray()));
+
         if (_processors.TryGetValue(new MsgMatchKey(msgType, subType, hasContent), out var handlers))
         {
             foreach (var handler in handlers)

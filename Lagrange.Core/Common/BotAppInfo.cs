@@ -30,6 +30,15 @@ public class BotAppInfo
 
     public ushort AppClientVersion { get; init; }
 
+    // Optional Android SDK login parameters. Null keeps the legacy PC/SDK path.
+    public string? WtLoginPublicKey { get; init; }
+
+    public ushort WtLoginKeyVersion { get; init; } = 1;
+
+    public int WtLoginSsoProtocol { get; init; } = 12;
+
+    public int WtLoginProductType { get; init; }
+
     private static readonly BotAppInfo Linux = new()
     {
         Os = "Linux",
