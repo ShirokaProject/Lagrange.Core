@@ -260,25 +260,11 @@ internal class OperationLogic(BotContext context) : ILogic
 
         var friend = await context.CacheContext.ResolveFriend(targetUin) ?? throw new InvalidTargetException(targetUin);
 
-        const int prefixLength = 10_002_432;
-        int payload = (int)Math.Min(fileStream.Length, prefixLength);
-        var buffer = ArrayPool<byte>.Shared.Rent(payload);
-        byte[] md510m;
-        try
-        {
-            fileStream.Position = 0;
-            await fileStream.ReadExactlyAsync(buffer.AsMemory(0, payload), context.MessageOperationCancellation);
-            md510m = MD5.HashData(buffer.AsSpan(0, payload));
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-        fileStream.Position = 0;
-
-        var request = new FileUploadEventReq(friend.Uid, fileStream, fileName, md510m);
+        var cancellationToken = context.MessageOperationCancellation;
+        var md510m = await HashFilePrefixAsync(fileStream, cancellationToken);
+        var triSha1 = TriSha1Provider.CalculateTriSha1(fileStream, cancellationToken);
+        var request = new FileUploadEventReq(friend.Uid, fileStream, fileName, md510m, triSha1);
         var result = await context.EventContext.SendEvent<FileUploadEventResp>(request);
-
 
         if (!result.IsExist)
         {
@@ -295,7 +281,7 @@ internal class OperationLogic(BotContext context) : ILogic
                         Md5 = request.FileMd5,
                         CheckKey = request.FileSha1,
                         Md510M = md510m,
-                        Sha3 = TriSha1Provider.CalculateTriSha1(fileStream),
+                        Sha3 = request.FileTriSha1,
                         FileId = result.FileId,
                         UploadKey = result.UploadKey
                     },
@@ -359,14 +345,9 @@ internal class OperationLogic(BotContext context) : ILogic
         var request = new GroupFSUploadEventReq(groupUin, fileName, fileStream, parentDirectory, md5);
         var uploadResp = await context.EventContext.SendEvent<GroupFSUploadEventResp>(request);
 
-        var buffer = ArrayPool<byte>.Shared.Rent(10002432);
-        int payload = await fileStream.ReadAsync(buffer.AsMemory(0, 10002432));
-        var md510m = MD5.HashData(buffer[..payload]);
-        ArrayPool<byte>.Shared.Return(buffer);
-        fileStream.Seek(0, SeekOrigin.Begin);
-
         if (!uploadResp.FileExist)
         {
+            var md510m = await HashFilePrefixAsync(fileStream, context.MessageOperationCancellation);
             var ext = new FileUploadExt
             {
                 Unknown1 = 100,
@@ -420,6 +401,33 @@ internal class OperationLogic(BotContext context) : ILogic
         if (feedResult.RetCode != 0) throw new OperationException(feedResult.RetCode, feedResult.RetMsg);
 
         return uploadResp.FileId;
+    }
+
+    private static async Task<byte[]> HashFilePrefixAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        const int prefixLength = 10_002_432;
+        const int bufferSize = 64 * 1024;
+        var remaining = (int)Math.Min(stream.Length, prefixLength);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
+        var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
+        try
+        {
+            stream.Position = 0;
+            cancellationToken.ThrowIfCancellationRequested();
+            while (remaining > 0)
+            {
+                var length = Math.Min(remaining, bufferSize);
+                await stream.ReadExactlyAsync(buffer.AsMemory(0, length), cancellationToken).ConfigureAwait(false);
+                hash.AppendData(buffer.AsSpan(0, length));
+                remaining -= length;
+            }
+            return hash.GetHashAndReset();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            stream.Position = 0;
+        }
     }
 
     public async Task<BotGroupExtra> FetchGroupExtra(long groupUin)

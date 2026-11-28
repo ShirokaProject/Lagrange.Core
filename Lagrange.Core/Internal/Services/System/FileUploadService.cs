@@ -3,7 +3,6 @@ using Lagrange.Core.Internal.Events.System;
 using Lagrange.Core.Internal.Packets.Service;
 using Lagrange.Core.Services;
 using Lagrange.Core.Utility;
-using Lagrange.Core.Utility.Cryptography;
 
 namespace Lagrange.Core.Internal.Services.System;
 
@@ -31,7 +30,7 @@ internal class FileUploadService : OidbService<FileUploadEventReq, FileUploadEve
                 Sha1CheckSum = request.FileSha1,
                 LocalPath = "/",
                 Md5CheckSum = request.FileMd5,
-                Sha3CheckSum = TriSha1Provider.CalculateTriSha1(request.FileStream)
+                Sha3CheckSum = request.FileTriSha1
             },
             BusinessId = 3,
             ClientType = 1,

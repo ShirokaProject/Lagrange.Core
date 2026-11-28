@@ -3,7 +3,7 @@ using Lagrange.Core.Utility.Extension;
 
 namespace Lagrange.Core.Internal.Events.System;
 
-internal class FileUploadEventReq(string targetUid, Stream fileStream, string fileName, byte[] md510m) : ProtocolEvent
+internal class FileUploadEventReq(string targetUid, Stream fileStream, string fileName, byte[] md510m, byte[] triSha1) : ProtocolEvent
 {
     public string TargetUid { get; } = targetUid;
 
@@ -16,6 +16,8 @@ internal class FileUploadEventReq(string targetUid, Stream fileStream, string fi
     public byte[] File10MMd5 { get; } = md510m;
     
     public byte[] FileSha1 { get; } = fileStream.Sha1();
+
+    public byte[] FileTriSha1 { get; } = triSha1;
 }
 
 internal class FileUploadEventResp(bool isExist, string fileId, byte[] uploadKey, List<(string, uint)> rtpMediaPlatformUploadAddress, string crcMedia) : ProtocolEvent

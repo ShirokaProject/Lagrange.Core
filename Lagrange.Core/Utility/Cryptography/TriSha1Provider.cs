@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 
@@ -5,62 +6,77 @@ namespace Lagrange.Core.Utility.Cryptography;
 
 internal static class TriSha1Provider
 {
-    private const int Sha1SampleSize = 30 * 1024 * 1024;
-    
     private const int SingleSampleSize = 10 * 1024 * 1024;
-    
-    public static byte[] CalculateTriSha1(Stream stream)
+    private const int Sha1SampleSize = 3 * SingleSampleSize;
+    private const int BufferSize = 64 * 1024;
+
+    public static byte[] CalculateTriSha1(Stream stream) => CalculateTriSha1(stream, CancellationToken.None);
+
+    public static byte[] CalculateTriSha1(Stream stream, CancellationToken cancellationToken)
     {
         if (!stream.CanSeek) throw new ArgumentException("Stream must support seeking/Length.", nameof(stream));
 
         long length = stream.Length;
-        byte[] sample;
-
-        switch (length)
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        var buffer = ArrayPool<byte>.Shared.Rent(BufferSize);
+        try
         {
-            case <= Sha1SampleSize:
-                sample = GC.AllocateUninitializedArray<byte>((int)length + sizeof(long));
-                stream.Position = 0;
-                stream.ReadExactly(sample.AsSpan(0, (int)length));
-                BinaryPrimitives.WriteInt64LittleEndian(sample.AsSpan((int)length), length);
-                break;
-            default:
-                sample = GC.AllocateUninitializedArray<byte>(Sha1SampleSize + sizeof(long));
+            cancellationToken.ThrowIfCancellationRequested();
+            if (length <= Sha1SampleSize)
+            {
+                AppendSample(0, (int)length);
+            }
+            else
+            {
+                AppendSample(0, SingleSampleSize);
+                AppendSample(length / 2 - SingleSampleSize / 2, SingleSampleSize);
+                AppendSample(length - SingleSampleSize, SingleSampleSize);
+            }
 
-                stream.Position = 0;
-                stream.ReadExactly(sample.AsSpan(0, SingleSampleSize));
-
-                stream.Position = length / 2 - SingleSampleSize / 2;
-                stream.ReadExactly(sample.AsSpan(SingleSampleSize, SingleSampleSize));
-
-                stream.Position = length - SingleSampleSize;
-                stream.ReadExactly(sample.AsSpan(SingleSampleSize * 2, SingleSampleSize));
-                BinaryPrimitives.WriteInt64LittleEndian(sample.AsSpan(Sha1SampleSize), length);
-                break;
+            return FinalizeHash(hash, length);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+            stream.Position = 0;
         }
 
-        stream.Position = 0;
-        return SHA1.HashData(sample);
+        void AppendSample(long offset, int remaining)
+        {
+            stream.Position = offset;
+            while (remaining > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var size = Math.Min(BufferSize, remaining);
+                stream.ReadExactly(buffer.AsSpan(0, size));
+                hash.AppendData(buffer.AsSpan(0, size));
+                remaining -= size;
+            }
+        }
     }
-    
+
     public static byte[] CalculateTriSha1(ReadOnlySpan<byte> data)
     {
-        byte[] sample;
-        
-        switch (data.Length)
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        if (data.Length <= Sha1SampleSize)
         {
-            case <= Sha1SampleSize:
-                sample = GC.AllocateUninitializedArray<byte>(data.Length + sizeof(long));
-                data.CopyTo(sample);
-                BinaryPrimitives.WriteInt64LittleEndian(sample.AsSpan(data.Length), data.Length);
-                break;
-            default:
-                sample = GC.AllocateUninitializedArray<byte>(Sha1SampleSize + sizeof(long));
-                data.Slice(0, SingleSampleSize).CopyTo(sample);
-                BinaryPrimitives.WriteInt64LittleEndian(sample.AsSpan(Sha1SampleSize), data.Length);
-                break;
+            hash.AppendData(data);
+        }
+        else
+        {
+            hash.AppendData(data[..SingleSampleSize]);
+            hash.AppendData(data.Slice(data.Length / 2 - SingleSampleSize / 2, SingleSampleSize));
+            hash.AppendData(data[^SingleSampleSize..]);
         }
 
-        return SHA1.HashData(sample);
+        return FinalizeHash(hash, data.Length);
+    }
+
+    private static byte[] FinalizeHash(IncrementalHash hash, long length)
+    {
+        Span<byte> suffix = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(suffix, length);
+        hash.AppendData(suffix);
+        return hash.GetHashAndReset();
     }
 }

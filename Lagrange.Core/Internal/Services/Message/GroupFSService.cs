@@ -31,7 +31,7 @@ internal class GroupFSUploadService : OidbService<GroupFSUploadEventReq, GroupFS
                 StrLocalPath = $"/{request.FileName}",
                 Uint64FileSize = (ulong)request.Stream.Length,
                 BytesSha = request.Stream.Sha1(),
-                BytesSha3 = TriSha1Provider.CalculateTriSha1(request.Stream),
+                BytesSha3 = TriSha1Provider.CalculateTriSha1(request.Stream, context.MessageOperationCancellation),
                 BytesMd5 = request.FileMd5,
             }
         });
