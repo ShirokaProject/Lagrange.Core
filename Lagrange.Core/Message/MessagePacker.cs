@@ -1,4 +1,6 @@
 using System.Formats.Asn1;
+using System.Net;
+using Lagrange.Core.Exceptions;
 using Lagrange.Core.Common.Entity;
 using Lagrange.Core.Internal.Events.System;
 using Lagrange.Core.Internal.Packets.Message;
@@ -72,12 +74,12 @@ internal class MessagePacker(BotContext context)
                 foreach (var entity in message.Entities)
                 {
                     if (deadline.IsCancellationRequested) break;
-                    try { await entity.Postprocess(context, message); }
+                    try { await EnrichIncomingEntityAsync(entity, message, deadline.Token); }
                     catch (Exception exception) when ((entity is RichMediaEntityBase or MultiMsgEntity) &&
-                        (exception is Lagrange.Core.Exceptions.LagrangeException || deadline.IsCancellationRequested && exception is OperationCanceledException))
+                        (exception is LagrangeException || deadline.IsCancellationRequested && exception is OperationCanceledException))
                     {
                         context.LogWarning(nameof(MessagePacker), "Incoming {0} metadata unavailable: {1}",
-                            null, entity.GetType().Name, exception.GetBaseException().Message);
+                            null, entity.GetType().Name, DescribeMediaFailure(exception));
                     }
                 }
                 return true;
@@ -95,6 +97,46 @@ internal class MessagePacker(BotContext context)
 
         return message;
     }
+
+    private async Task EnrichIncomingEntityAsync(IMessageEntity entity, BotMessage message, CancellationToken token)
+    {
+        try
+        {
+            await entity.Postprocess(context, message);
+        }
+        catch (LagrangeException exception) when (entity is ImageEntity && !token.IsCancellationRequested &&
+            IsTransientMediaFailure(GetMediaFailure(exception)))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(250), token);
+            await entity.Postprocess(context, message);
+        }
+    }
+
+    private static bool IsTransientMediaFailure(Exception cause) => cause switch
+    {
+        TimeoutException or HttpIOException => true,
+        HttpRequestException { StatusCode: { } status } =>
+            status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests || (int)status >= 500,
+        HttpRequestException request => request.HttpRequestError is HttpRequestError.Unknown or
+            HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError or HttpRequestError.ResponseEnded,
+        _ => false
+    };
+
+    private static Exception GetMediaFailure(Exception exception)
+    {
+        while (exception.InnerException is { } inner && exception is not (HttpRequestException or HttpIOException or TimeoutException))
+            exception = inner;
+        return exception;
+    }
+
+    private static string DescribeMediaFailure(Exception exception) => GetMediaFailure(exception) switch
+    {
+        HttpRequestException { StatusCode: { } status } => $"HTTP {(int)status}",
+        HttpRequestException request when request.HttpRequestError != HttpRequestError.Unknown =>
+            $"HTTP {request.HttpRequestError}",
+        HttpIOException response => $"HTTP {response.HttpRequestError}",
+        var cause => cause.Message
+    };
 
     private async Task<BotContact> ResolveContact(int type, RoutingHead routingHead)
     {

@@ -14,6 +14,10 @@ namespace Lagrange.Core.Message.Entities;
 public class MultiMsgEntity(string? resId) : IMessageEntity
 {
     public List<BotMessage> Messages { get; } = [];
+    public string? Title { get; init; }
+    public IReadOnlyList<string>? Preview { get; init; }
+    public string? Summary { get; init; }
+    public string? Prompt { get; init; }
     
     private Elem? _originalCard;
 
@@ -29,7 +33,11 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
     internal MultiMsgEntity SnapshotWithoutMessages() =>
         Messages.Count == 0 || string.IsNullOrEmpty(ResId)
             ? this
-            : new MultiMsgEntity(ResId) { _originalCard = _originalCard ?? ((IMessageEntity)this).Build()[0] };
+            : new MultiMsgEntity(ResId)
+            {
+                Prompt = Prompt,
+                _originalCard = _originalCard ?? ((IMessageEntity)this).Build()[0]
+            };
 
     public async Task Preprocess(BotContext context, BotMessage message)
     {
@@ -96,7 +104,7 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
         Messages.AddRange(result.Messages);
     }
     
-    string IMessageEntity.ToPreviewString() => "[聊天记录]";
+    string IMessageEntity.ToPreviewString() => Prompt ?? "[聊天记录]";
 
     Elem[] IMessageEntity.Build()
     {
@@ -106,13 +114,15 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
         int count = Math.Clamp(Messages.Count, 0, 4);
         string guid = Guid.NewGuid().ToString();
         var extra = new JsonObject { { "filename", guid }, { "tsum", count } };
-        var news = new JsonArray(Messages[..count].Select(x => new JsonObject { { "text", $"{x.Contact.Nickname}: {string.Join(' ', x.Entities.Select(e => e.ToPreviewString()))}" } }).Cast<JsonNode>().ToArray());
+        var preview = Preview ?? Messages.Take(count)
+            .Select(node => $"{node.Contact.Nickname}: {string.Join(' ', node.Entities.Select(entity => entity.ToPreviewString()))}");
+        var news = new JsonArray(preview.Select(text => (JsonNode)new JsonObject { { "text", text } }).ToArray());
         var detail = new JsonObject
         {
             { "news", news },
             { "resid", ResId },
-            { "source", "聊天记录" },
-            { "summary", $"查看{count}条转发消息" },
+            { "source", Title ?? "聊天记录" },
+            { "summary", Summary ?? $"查看{count}条转发消息" },
             { "uniseq", guid }
         };
 
@@ -130,7 +140,7 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
             Meta = new JsonObject { { "detail", detail } },
             Desc = "[聊天记录]",
             Extra = JsonHelper.Serialize(extra),
-            Prompt = "[聊天记录]",
+            Prompt = Prompt ?? "[聊天记录]",
             Ver = "0.0.0.5",
             View = "contact"
         };
