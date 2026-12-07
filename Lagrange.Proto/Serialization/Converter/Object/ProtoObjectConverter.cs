@@ -68,6 +68,7 @@ internal class ProtoObjectConverter<T>(ProtoObjectInfo<T> objectInfo) : ProtoCon
             }
         }
         
+        if (boxed is IProtoRawData raw) raw.RawData = subSpan.ToArray();
         return target;
     }
 }

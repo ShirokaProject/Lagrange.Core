@@ -5,8 +5,10 @@ namespace Lagrange.Core.Internal.Packets.Message;
 #pragma warning disable CS8618
 
 [ProtoPackable]
-internal partial class CommonMessage
+internal partial class CommonMessage : IProtoRawData
 {
+    public ReadOnlyMemory<byte> RawData { get; set; }
+
     [ProtoMember(1)] public RoutingHead RoutingHead { get; set; }
     
     [ProtoMember(2)] public ContentHead ContentHead { get; set; }

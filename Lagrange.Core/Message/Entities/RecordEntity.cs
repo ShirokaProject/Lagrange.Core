@@ -30,6 +30,7 @@ public class RecordEntity : RichMediaEntityBase
                 : await context.EventContext.SendEvent<RecordUploadEventResp>(new RecordUploadEventReq(message, this));
 
             MsgInfo = result.Info;
+            RecordLength = result.Info.MsgInfoBody[0].Index.Info.Time;
 
             if (result.Ext != null)
             {

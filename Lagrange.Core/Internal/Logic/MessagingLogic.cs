@@ -17,6 +17,30 @@ internal class MessagingLogic(BotContext context) : ILogic
 
     public Task<CommonMessage> BuildFake(BotMessage msg) => _packer.BuildFake(msg);
 
+    public async Task<ReadOnlyMemory<byte>?> GetRawMessage(long peerUin, ulong sequence, bool group)
+    {
+        List<CommonMessage> messages;
+        if (group)
+        {
+            var response = await context.EventContext.SendEvent<GetGroupMessageEventResp>(
+                new GetGroupMessageEventReq(peerUin, sequence, sequence));
+            messages = response.Chains;
+        }
+        else
+        {
+            var peerUid = (await ResolvePrivateMessageContact(peerUin)).Uid;
+            var response = await context.EventContext.SendEvent<GetC2CMessageEventResp>(
+                new GetC2CMessageEventReq(peerUid, sequence, sequence));
+            messages = response.Chains;
+        }
+
+        // No segment conversion or media downloads: unknown elements remain accessible.
+        var message = messages.FirstOrDefault(m => m.ContentHead.Sequence == sequence ||
+            !group && m.ContentHead.ClientSequence == sequence);
+        if (message is null || message.RawData.IsEmpty) return null;
+        return message.RawData;
+    }
+
     public async Task<List<BotMessage>> GetGroupMessage(long groupUin, ulong startSequence, ulong endSequence)
     {
         var result = await context.EventContext.SendEvent<GetGroupMessageEventResp>(new GetGroupMessageEventReq(groupUin, startSequence, endSequence));

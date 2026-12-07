@@ -37,15 +37,22 @@ internal class RichTextMsgProcessor : MsgPushProcessorBase
         using var document = JsonDocument.Parse(app.Payload);
         var root = document.RootElement;
 
-        string? bizsrc = root.GetProperty("bizsrc").GetString();
+        if (root.ValueKind != JsonValueKind.Object) return false;
+
+        string? bizsrc = root.TryGetProperty("bizsrc", out var source) && source.ValueKind == JsonValueKind.String
+            ? source.GetString()
+            : null;
         if (app.AppName == "com.tencent.qun.invite" && bizsrc != "qun.invite") return false;
 
-        string? url = root.GetProperty("meta").GetProperty("news").GetProperty("jumpUrl").GetString();
-        if (url == null) throw new Exception($"TryHandleQunInvite failed! LightApp: {app.Payload}");
+        if (!root.TryGetProperty("meta", out var meta) || meta.ValueKind != JsonValueKind.Object ||
+            !meta.TryGetProperty("news", out var news) || news.ValueKind != JsonValueKind.Object ||
+            !news.TryGetProperty("jumpUrl", out var url) || url.ValueKind != JsonValueKind.String ||
+            !Uri.TryCreate(url.GetString(), UriKind.Absolute, out var uri)) return false;
 
-        var query = HttpUtility.ParseQueryString(new Uri(url).Query);
-        long uin = uint.Parse(query["groupcode"] ?? throw new Exception($"TryHandleQunInvite failed! LightApp: {app.Payload}"));
-        ulong sequence = ulong.Parse(query["msgseq"] ?? throw new Exception($"TryHandleQunInvite failed! LightApp: {app.Payload}"));
+        // tuwen.lua also carries ordinary shares, including music cards.
+        var query = HttpUtility.ParseQueryString(uri.Query);
+        if (!uint.TryParse(query["groupcode"], out var uin) || uin == 0 ||
+            !ulong.TryParse(query["msgseq"], out var sequence)) return false;
 
         context.EventInvoker.PostEvent(new BotGroupInviteNotificationEvent(new BotGroupInviteNotification(
             uin,

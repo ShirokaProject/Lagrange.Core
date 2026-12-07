@@ -17,23 +17,28 @@ internal class GroupNudgeProcessor : MsgPushProcessorBase
         var proto = packet.ReadBytes(Prefix.Int16 | Prefix.LengthOnly);
         var greyTip = ProtoHelper.Deserialize<NotifyMessageBody>(proto);
 
-        if (greyTip.SubType != 19) return ValueTask.FromResult(false); // GroupNudgeNotice
+        if (greyTip.SubType != 19 || // GroupNudgeNotice
+            greyTip.GeneralGrayTip is not { BusiType: 12, MsgTemplParam: { } templateParams })
+            return ValueTask.FromResult(false);
 
-        var @params = greyTip.GeneralGrayTip.MsgTemplParam.ToDictionary(x => x.Name, x => x.Value);
-
-        if (greyTip.GeneralGrayTip.BusiType == 12) // poke
+        var @params = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var parameter in templateParams)
         {
-            context.EventInvoker.PostEvent(new BotGroupNudgeEvent(
-                groupUin,
-                long.Parse(@params["uin_str1"]),
-                @params.TryGetValue("action_str", out string? v) ? v : @params["alt_str1"],
-                @params["action_img_url"],
-                long.Parse(@params["uin_str2"]),
-                @params["suffix_str"]
-            ));
-            return ValueTask.FromResult(true);
+            if (parameter is { Name: { } name, Value: { } value }) @params[name] = value;
         }
 
-        return ValueTask.FromResult(false);
+        if (!@params.TryGetValue("uin_str1", out var operatorValue) || !long.TryParse(operatorValue, out var operatorUin) ||
+            !@params.TryGetValue("uin_str2", out var targetValue) || !long.TryParse(targetValue, out var targetUin))
+            return ValueTask.FromResult(false);
+
+        context.EventInvoker.PostEvent(new BotGroupNudgeEvent(
+            groupUin,
+            operatorUin,
+            @params.GetValueOrDefault("action_str") ?? @params.GetValueOrDefault("alt_str1") ?? string.Empty,
+            @params.GetValueOrDefault("action_img_url") ?? string.Empty,
+            targetUin,
+            @params.GetValueOrDefault("suffix_str") ?? string.Empty
+        ));
+        return ValueTask.FromResult(true);
     }
 }

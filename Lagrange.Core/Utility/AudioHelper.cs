@@ -56,38 +56,6 @@ internal static class AudioHelper
     // 0           4
     private const ulong OGG_HEAD_LOWER = 0x4F67675300000000UL;
 
-    // MP3 ID3
-    //  I  D  3
-    // +--+--+--+
-    // |49|44|33|
-    // +--+--+--+
-    // 0        3
-    private const ulong MP3ID3_HEAD_LOWER = 0x4944330000000000UL;
-
-    // MP3 no ID3
-    //  ÿ  û
-    // +--+--+
-    // |FF|F2|
-    // +--+--+
-    // 0     2
-    private const ulong MP3FFF2_HEAD_LOWER = 0xFFF2000000000000UL;
-
-    // MP3 no ID3
-    //  ÿ  û
-    // +--+--+
-    // |FF|F3|
-    // +--+--+
-    // 0     2
-    private const ulong MP3FFF3_HEAD_LOWER = 0xFFF3000000000000UL;
-
-    // MP3 no ID3
-    //  ÿ  û
-    // +--+--+
-    // |FF|FB|
-    // +--+--+
-    // 0     2
-    private const ulong MP3FFFB_HEAD_LOWER = 0xFFFB000000000000UL;
-
     /// <summary>
     /// Detect audio type
     /// </summary>
@@ -96,6 +64,8 @@ internal static class AudioHelper
     {
         ulong lower = BinaryPrimitives.ReadUInt64BigEndian(data.Slice(0, sizeof(ulong)));
         ulong upper = BinaryPrimitives.ReadUInt64BigEndian(data.Slice(8, sizeof(ulong)));
+
+        if (data.StartsWith("ID3"u8) || HasMp3FrameHeader(data)) return AudioFormat.Mp3;
 
         if ((lower & WAV_HEAD_LOWER) == WAV_HEAD_LOWER && (upper & WAV_HEAD_UPPER) == WAV_HEAD_UPPER) return AudioFormat.Wav;
 
@@ -107,16 +77,12 @@ internal static class AudioHelper
 
         if ((lower & OGG_HEAD_LOWER) == OGG_HEAD_LOWER) return AudioFormat.Ogg;
 
-        if ((lower & MP3ID3_HEAD_LOWER) == MP3ID3_HEAD_LOWER) return AudioFormat.Mp3;
-
-        if ((lower & MP3FFF2_HEAD_LOWER) == MP3FFF2_HEAD_LOWER) return AudioFormat.Mp3;
-
-        if ((lower & MP3FFF3_HEAD_LOWER) == MP3FFF3_HEAD_LOWER) return AudioFormat.Mp3;
-
-        if ((lower & MP3FFFB_HEAD_LOWER) == MP3FFFB_HEAD_LOWER) return AudioFormat.Mp3;
-
         return AudioFormat.Unknown;
     }
+
+    private static bool HasMp3FrameHeader(ReadOnlySpan<byte> data) =>
+        data[0] == 0xff && (data[1] & 0xe6) == 0xe2 && (data[1] & 0x18) != 0x08
+        && (data[2] >> 4) != 15 && (data[2] & 0x0c) != 0x0c;
 
     private const int SilkHeaderLength = 9;
     

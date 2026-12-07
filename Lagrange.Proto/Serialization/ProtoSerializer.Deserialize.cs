@@ -17,7 +17,9 @@ public static partial class ProtoSerializer
     public static T DeserializeProtoPackable<T>(ReadOnlySpan<byte> data) where T : IProtoSerializable<T>
     {
         var reader = new ProtoReader(data);
-        return DeserializeProtoPackableCore<T>(ref reader);
+        var result = DeserializeProtoPackableCore<T>(ref reader);
+        if (result is IProtoRawData raw) raw.RawData = data.ToArray();
+        return result;
     }
     
     private static T DeserializeProtoPackableCore<T>(ref ProtoReader reader) where T : IProtoSerializable<T>
@@ -42,7 +44,9 @@ public static partial class ProtoSerializer
     public static T Deserialize<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(ReadOnlySpan<byte> data)
     {
         var reader = new ProtoReader(data);
-        return DeserializeCore<T>(ref reader);
+        var result = DeserializeCore<T>(ref reader);
+        if (result is IProtoRawData raw) raw.RawData = data.ToArray();
+        return result;
     }
     
     [RequiresUnreferencedCode(SerializationUnreferencedCodeMessage)]

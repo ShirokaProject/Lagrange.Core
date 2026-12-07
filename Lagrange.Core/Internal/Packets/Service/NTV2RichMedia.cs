@@ -133,7 +133,7 @@ internal static class NTV2RichMedia
                 info.Original = 1;
                 break;
             }
-            case RecordEntity:
+            case RecordEntity record:
             {
                 Span<byte> header = stackalloc byte[16];
                 stream.Position = 0;
@@ -150,6 +150,7 @@ internal static class NTV2RichMedia
                     {
                         AudioFormat.TenSilkV3 => (uint)AudioHelper.GetSilkTime(stream, tencent: true),
                         AudioFormat.SilkV3 => (uint)AudioHelper.GetSilkTime(stream, tencent: false),
+                        AudioFormat.Mp3 => record.RecordLength,
                         _ => 0
                     };
                 }
@@ -161,7 +162,8 @@ internal static class NTV2RichMedia
                 {
                     AudioFormat.TenSilkV3 => "silk",
                     AudioFormat.SilkV3 => "silk",
-                    AudioFormat.Mp3 => "mp3",
+                    // QQ wraps original MP3 audio in a PTT entry named .amr.
+                    AudioFormat.Mp3 => "amr",
                     _ => "unknown"
                 }}";
                 break;

@@ -42,6 +42,9 @@ public partial class BotMessage
 
     public ulong Sequence { get; set; }
 
+    /// <summary>Exact received CommonMessage/NT Msg bytes; empty for locally constructed messages.</summary>
+    public ReadOnlyMemory<byte> RawData { get; internal set; }
+
     public ulong ClientSequence { get; init; } = (ulong)new Random().NextInt64(10000, 99999);
 
     /// <summary>Retains message identity and reusable protocol metadata for recent-message caches.</summary>
@@ -67,6 +70,7 @@ public partial class BotMessage
             MessageId = MessageId,
             Random = Random,
             Sequence = Sequence,
+            RawData = RawData,
             ClientSequence = ClientSequence
         };
     }
