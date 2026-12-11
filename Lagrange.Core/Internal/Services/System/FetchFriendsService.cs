@@ -1,5 +1,4 @@
 using Lagrange.Core.Common;
-using Lagrange.Core.Common.Entity;
 using Lagrange.Core.Internal.Events.System;
 using Lagrange.Core.Internal.Packets.Service;
 using Lagrange.Core.Services;
@@ -35,27 +34,6 @@ internal class FetchFriendsService : OidbService<FetchFriendsEventReq, FetchFrie
 
     protected override Task<FetchFriendsEventResp> ProcessResponse(IncPullResponse response, BotContext context)
     {
-        var friends = new List<BotFriend>();
-        var categories = response.Category.Select(t => new BotFriendCategory(t.CategoryId, t.CategoryName, t.CategoryMemberCount, t.CatogorySortId)).ToList();
-        var categoryMap = categories.ToDictionary(t => t.Id, t => t);
-
-        foreach (var f in response.FriendList)
-        {
-            var profile = f.SubBiz?.GetValueOrDefault(1);
-            var text = profile?.Data;
-            var numbers = profile?.NumData;
-            var category = categoryMap.GetValueOrDefault(f.CategoryId)
-                ?? new BotFriendCategory(f.CategoryId, string.Empty, 0, 0);
-            var friend = new BotFriend(f.Uin, text?.GetValueOrDefault(20002) ?? string.Empty, f.Uid,
-                text?.GetValueOrDefault(103) ?? string.Empty, text?.GetValueOrDefault(102) ?? string.Empty,
-                text?.GetValueOrDefault(27394) ?? string.Empty, category)
-            {
-                Age = numbers?.GetValueOrDefault(20037) ?? 0,
-                Gender = (BotGender)(numbers?.GetValueOrDefault(20009) ?? 0)
-            };
-            friends.Add(friend);
-        }
-
-        return Task.FromResult(new FetchFriendsEventResp(friends, categories, response.Cookie));
+        return Task.FromResult(new FetchFriendsEventResp(response.FriendList, response.Category, response.Cookie));
     }
 }

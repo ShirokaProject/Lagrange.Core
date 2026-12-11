@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
+using Lagrange.Core.Common;
 using Lagrange.Core.Common.Entity;
 using Lagrange.Core.Internal.Events.System;
+using Lagrange.Core.Internal.Packets.Service;
 
 namespace Lagrange.Core.Internal.Context;
 
@@ -107,7 +109,7 @@ internal class CacheContext(BotContext context)
         await _strangersLock.WaitAsync();
         try
         {
-            if (_strangersWithUin.TryGetValue(uin, out BotStranger? stranger)) return stranger;
+            if (_strangersWithUin.TryGetValue(uin, out var stranger)) return stranger;
 
             stranger = await FetchStranger(uin);
             _strangersWithUin.Add(uin, stranger);
@@ -122,7 +124,7 @@ internal class CacheContext(BotContext context)
         await _strangersLock.WaitAsync();
         try
         {
-            if (_strangersWithUid.TryGetValue(uid, out BotStranger? stranger)) return stranger;
+            if (_strangersWithUid.TryGetValue(uid, out var stranger)) return stranger;
 
             stranger = await FetchStranger(uid);
             _strangersWithUin.TryAdd(stranger.Uin, stranger);
@@ -150,7 +152,8 @@ internal class CacheContext(BotContext context)
     /// </summary>
     private async Task<List<BotFriend>> FetchFriends()
     {
-        var friends = new List<BotFriend>();
+        var friends = new List<IncPullResponseFriend>();
+        var categories = new List<IncPullResponseCategory>();
 
         byte[]? cookie = null;
         do
@@ -159,11 +162,30 @@ internal class CacheContext(BotContext context)
             cookie = result.Cookie;
 
             friends.AddRange(result.Friends);
-            foreach (var category in result.Category) _categories[category.Id] = category;
-            foreach (var friend in friends) _uinToUid[friend.Uin] = friend.Uid;
+            categories.AddRange(result.Categories);
         } while (cookie != null);
 
-        return friends;
+        foreach (var category in categories) _categories[category.CategoryId] = new BotFriendCategory(
+            category.CategoryId,
+            category.CategoryName,
+            category.CategoryMemberCount,
+            category.CatogorySortId
+        );
+        foreach (var friend in friends) _uinToUid[friend.Uin] = friend.Uid;
+        return [..friends.Select(f => {
+            var profile = f.SubBiz?.GetValueOrDefault(1);
+            var text = profile?.Data;
+            var numbers = profile?.NumData;
+            var category = _categories.GetValueOrDefault(f.CategoryId)
+                ?? new BotFriendCategory(f.CategoryId, string.Empty, 0, 0);
+            return new BotFriend(f.Uin, text?.GetValueOrDefault(20002) ?? string.Empty, f.Uid,
+                text?.GetValueOrDefault(103) ?? string.Empty, text?.GetValueOrDefault(102) ?? string.Empty,
+                text?.GetValueOrDefault(27394) ?? string.Empty, category)
+            {
+                Age = numbers?.GetValueOrDefault(20037) ?? 0,
+                Gender = (BotGender)(numbers?.GetValueOrDefault(20009) ?? 0)
+            };
+        })];
     }
 
     private async Task<List<BotGroup>> FetchGroups()

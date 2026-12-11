@@ -11,8 +11,10 @@ using Lagrange.Core.Utility;
 
 namespace Lagrange.Core.Message.Entities;
 
-public class MultiMsgEntity(string? resId) : IMessageEntity
+public class MultiMsgEntity(string? resId, string? fileName = null) : IMessageEntity
 {
+    private string? _uniSeq;
+
     public List<BotMessage> Messages { get; } = [];
     public string? Title { get; init; }
     public IReadOnlyList<string>? Preview { get; init; }
@@ -22,12 +24,16 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
     private Elem? _originalCard;
 
     public string? ResId { get; private set; } = resId;
-    
+
+    internal string? FileName { get; private set; } = fileName;
+
+    internal string UniSeq => _uniSeq ??= FileName ?? Guid.NewGuid().ToString("N");
+
     public MultiMsgEntity(List<BotMessage> messages) : this(default(string))
     {
         Messages = messages;
     }
-    
+
     public MultiMsgEntity() : this(default(string)) { }
 
     internal MultiMsgEntity SnapshotWithoutMessages() =>
@@ -47,18 +53,36 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
         var trace = Activity.Current?.TraceId.ToString() ?? "-";
         var started = Stopwatch.GetTimestamp();
         var images = new HashSet<ImageEntity>(ReferenceEqualityComparer.Instance);
-        // Only the enclosing message has the real QQ conversation and recipient.
-        foreach (var node in Messages)
+        var nested = new Dictionary<string, List<BotMessage>>();
+        var visited = new HashSet<MultiMsgEntity>(ReferenceEqualityComparer.Instance) { this };
+        var pending = new Stack<MultiMsgEntity>();
+        pending.Push(this);
+        while (pending.Count > 0)
         {
-            foreach (var entity in node.Entities)
+            var node = pending.Pop();
+            foreach (var msg in node.Messages)
             {
-                token.ThrowIfCancellationRequested();
-                if (entity is ImageEntity image)
+                foreach (var entity in msg.Entities)
                 {
-                    images.Add(image);
-                    continue;
+                    token.ThrowIfCancellationRequested();
+                    switch (entity)
+                    {
+                        case MultiMsgEntity child when string.IsNullOrEmpty(child.ResId):
+                            child.FileName ??= child.UniSeq;
+                            nested[child.FileName] = child.Messages;
+                            if (visited.Add(child)) pending.Push(child);
+                            break;
+                        case MultiMsgEntity:
+                            break;
+                        case ImageEntity image:
+                            images.Add(image);
+                            break;
+                        default:
+                            // Only the enclosing message has the real QQ conversation and recipient.
+                            await entity.Preprocess(context, message);
+                            break;
+                    }
                 }
-                await entity.Preprocess(context, message);
             }
         }
 
@@ -86,7 +110,7 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
 
         var submitting = Stopwatch.GetTimestamp();
         var result = await context.EventContext.SendEvent<LongMsgSendEventResp>(
-            new LongMsgSendEventReq(message.Receiver, Messages));
+            new LongMsgSendEventReq(message.Receiver, Messages, nested));
         if (string.IsNullOrWhiteSpace(result.ResId))
             throw new OperationException(-1, "QQ did not return a resource ID for the forwarded messages");
         ResId = result.ResId;
@@ -99,7 +123,9 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
         if (string.IsNullOrEmpty(ResId)) return;
 
         bool isGroup = message.Contact is BotGroupMember;
+
         var result = await context.EventContext.SendEvent<LongMsgRecvEventResp>(new LongMsgRecvEventReq(isGroup, ResId));
+
         Messages.Clear();
         Messages.AddRange(result.Messages);
     }
@@ -109,21 +135,20 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
     Elem[] IMessageEntity.Build()
     {
         if (_originalCard is { } card) return [card];
-        if (string.IsNullOrEmpty(ResId)) return [];
+        if (string.IsNullOrEmpty(ResId) && string.IsNullOrEmpty(FileName)) return [];
         
         int count = Math.Clamp(Messages.Count, 0, 4);
-        string guid = Guid.NewGuid().ToString();
-        var extra = new JsonObject { { "filename", guid }, { "tsum", count } };
+        var extra = new JsonObject { { "filename", UniSeq }, { "tsum", count } };
         var preview = Preview ?? Messages.Take(count)
             .Select(node => $"{node.Contact.Nickname}: {string.Join(' ', node.Entities.Select(entity => entity.ToPreviewString()))}");
         var news = new JsonArray(preview.Select(text => (JsonNode)new JsonObject { { "text", text } }).ToArray());
         var detail = new JsonObject
         {
             { "news", news },
-            { "resid", ResId },
+            { "resid", ResId ?? string.Empty },
             { "source", Title ?? "聊天记录" },
-            { "summary", Summary ?? $"查看{count}条转发消息" },
-            { "uniseq", guid }
+            { "summary", Summary ?? $"查看{Messages.Count}条转发消息" },
+            { "uniseq", UniSeq }
         };
 
         var lightApp = new LightApp
@@ -144,10 +169,12 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
             Ver = "0.0.0.5",
             View = "contact"
         };
-        
+
         var data = JsonHelper.SerializeToUtf8Bytes(lightApp).Span;
+
         using var dest = new MemoryStream();
         dest.WriteByte(0x01);
+
         using var zlib = new ZLibStream(dest, CompressionLevel.Optimal, true);
         zlib.Write(data);
         zlib.Close();
@@ -157,36 +184,23 @@ public class MultiMsgEntity(string? resId) : IMessageEntity
 
     IMessageEntity? IMessageEntity.Parse(List<Elem> elements, Elem target)
     {
-        if (target.RichMsg is { ServiceId: 35 } richMsg)
-        {
-            using var source = new MemoryStream();
-            using var dest = new MemoryStream();
-            using var inflate = new DeflateStream(source, CompressionMode.Decompress);
-            source.Write(richMsg.BytesTemplate1.Span[3..^4]);
-            source.Seek(0, SeekOrigin.Begin);
-            
-            inflate.CopyTo(dest);
-            dest.Seek(0, SeekOrigin.Begin);
-            
-            using var xmlReader = XmlReader.Create(dest);
-            xmlReader.Read();
-            
-            var doc = new XmlDocument();
-            doc.Load(xmlReader);
-            return new MultiMsgEntity(doc["msg"]?.Attributes["m_resid"]?.Value ?? string.Empty) { _originalCard = target };
-        }
+        if (target.RichMsg is not { ServiceId: 35 } richMsg) return null;
 
-        return null;
-    }
+        using var source = new MemoryStream();
+        using var inflate = new DeflateStream(source, CompressionMode.Decompress);
+        using var dest = new MemoryStream();
+        source.Write(richMsg.BytesTemplate1.Span[3..^4]);
+        source.Seek(0, SeekOrigin.Begin);
+        inflate.CopyTo(dest);
 
-    private static byte[] Adler32(ReadOnlySpan<byte> data)
-    {
-        uint a = 1, b = 0;
-        foreach (byte t in data)
-        {
-            a = (a + t) % 65521;
-            b = (b + a) % 65521;
-        }
-        return BitConverter.GetBytes((a << 16) | b);
+        dest.Seek(0, SeekOrigin.Begin);
+        using var xmlReader = XmlReader.Create(dest);
+        xmlReader.Read();
+        var doc = new XmlDocument();
+        doc.Load(xmlReader);
+
+        string? resId = doc["msg"]?.Attributes["m_resid"]?.Value;
+        string? fileName = doc["msg"]?.Attributes["m_fileName"]?.Value;
+        return new MultiMsgEntity(resId, fileName) { _originalCard = target };
     }
 }

@@ -4,6 +4,7 @@ using Lagrange.Core.Internal.Events.Message;
 using Lagrange.Core.Internal.Logic;
 using Lagrange.Core.Internal.Packets.Message;
 using Lagrange.Core.Message;
+using Lagrange.Core.Message.Entities;
 using Lagrange.Core.Services;
 using Lagrange.Core.Utility;
 using Lagrange.Core.Utility.Extension;
@@ -48,30 +49,68 @@ internal class LongMsgRecvService : BaseService<LongMsgRecvEventReq, LongMsgRecv
                 ProxyType = 0
             }
         };
-        
+
         return ValueTask.FromResult(ProtoHelper.Serialize(packet));
     }
 
     protected override async ValueTask<LongMsgRecvEventResp> Parse(ReadOnlyMemory<byte> input, BotContext context)
     {
         var rsp = ProtoHelper.Deserialize<LongMsgInterfaceRsp>(input.Span);
-        
         await using var src = new MemoryStream(rsp.RecvRsp.Payload);
         await using var dest = new MemoryStream();
         await using var gzip = new GZipStream(src, CompressionMode.Decompress);
         await gzip.CopyToAsync(dest, context.MessageOperationCancellation);
 
-        var logic = context.EventContext.GetLogic<MessagingLogic>();
         var content = ProtoHelper.Deserialize<PbMultiMsgTransmit>(dest.GetBuffer().AsSpan(0, checked((int)dest.Length)));
-        var multiMsg = content.Items.First(x => x.FileName == "MultiMsg").Buffer.Msg;
-        
-        var messages = new List<BotMessage>(multiMsg.Count);
-        foreach (var msg in multiMsg)
+
+        var items = new Dictionary<string, List<CommonMessage>>();
+        foreach (var item in content.Items)
         {
-            var message = await logic.Parse(msg);
-            messages.Add(message);
+            if (string.IsNullOrEmpty(item.FileName) || item.Buffer?.Msg is not { } messages) continue;
+            items[item.FileName] = messages;
         }
 
-        return new LongMsgRecvEventResp(messages);
+        if (!items.TryGetValue("MultiMsg", out var rootMessages))
+            throw new InvalidDataException("The forwarded message response has no MultiMsg item.");
+
+        var logic = context.EventContext.GetLogic<MessagingLogic>();
+
+        var root = new List<BotMessage>(rootMessages.Count);
+        foreach (var message in rootMessages) root.Add(await logic.Parse(message));
+
+        // Track each path so repeated references expand independently while cycles terminate.
+        var pending = new Stack<(MultiMsgEntity Entity, HashSet<string> Ancestors)>();
+        PushPending(root, ["MultiMsg"]);
+
+        while (pending.Count > 0)
+        {
+            context.MessageOperationCancellation.ThrowIfCancellationRequested();
+            var (multiMsg, ancestors) = pending.Pop();
+            if (multiMsg.FileName is not { } fileName || ancestors.Contains(fileName)) continue;
+            if (!items.TryGetValue(fileName, out var children)) continue;
+
+            var parsed = new List<BotMessage>(children.Count);
+            foreach (var child in children) parsed.Add(await logic.Parse(child));
+
+            multiMsg.Messages.AddRange(parsed);
+            PushPending(parsed, new HashSet<string>(ancestors) { fileName });
+        }
+
+        return new LongMsgRecvEventResp(root);
+
+        void PushPending(List<BotMessage> messages, HashSet<string> ancestors)
+        {
+            foreach (var message in messages)
+            {
+                foreach (var entity in message.Entities)
+                {
+                    if (entity is not MultiMsgEntity multiMsg) continue;
+                    if (!string.IsNullOrEmpty(multiMsg.ResId)) continue;
+                    if (multiMsg.FileName == null) continue;
+                    if (!items.ContainsKey(multiMsg.FileName)) continue;
+                    pending.Push((multiMsg, ancestors));
+                }
+            }
+        }
     }
 }
