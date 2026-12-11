@@ -110,7 +110,7 @@ internal class SocketContext : IClientListener, IDisposable
         
         foreach (var server in servers)
         {
-            var latency = await ping.SendPingAsync(server, 1000);
+            var latency = await ping.SendPingAsync(server, TimeSpan.FromSeconds(60), cancellationToken: _lifetime.Token);
             if (latency.Status == IPStatus.Success)
             {
                 sorted.Add((latency.RoundtripTime, server));
