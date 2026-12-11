@@ -16,6 +16,20 @@ namespace Lagrange.Core.Test.Logic;
 
 public class PushMessageProcessorTest
 {
+    [TestCase("72070A055469746C65", true)]
+    [TestCase("180272070A055469746C65", false)]
+    [TestCase("7207", false)]
+    [TestCase("1001", false)]
+    public void TextElementPreservesUrlWithLinkPreview(string reserveHex, bool expected)
+    {
+        const string url = "https://www.bilibili.com/opus/1042049071356837893";
+        var element = new Elem { Text = new Text { TextMsg = url, PbReserve = Convert.FromHexString(reserveHex) } };
+
+        var parsed = ((IMessageEntity)new TextEntity()).Parse([element], element);
+
+        Assert.That((parsed as TextEntity)?.Text, Is.EqualTo(expected ? url : null));
+    }
+
     [Test]
     public async Task MusicShareRemainsAMessage()
     {

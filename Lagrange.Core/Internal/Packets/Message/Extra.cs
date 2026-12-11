@@ -30,6 +30,8 @@ internal partial class TextResvAttr
     [ProtoMember(8)] public ChannelInfo? AtChannelInfo { get; set; }
     
     [ProtoMember(9)] public string? AtMemberUid { get; set; }
+
+    [ProtoMember(14)] public ReadOnlyMemory<byte> LinkPreview { get; set; }
 }
 
 [ProtoPackable]
