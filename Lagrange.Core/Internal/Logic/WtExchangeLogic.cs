@@ -25,13 +25,15 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
     private const string HeartBeatTag = "HeartBeat";
     private const string SsoHeartBeatTag = "SsoHeartBeat";
-    private const string QueryStateTag = "QueryState";
     private const string ExchangeEmpTag = "ExchangeEmp";
     private const string NewDeviceTag = "NewDevice";
 
     private readonly BotContext _context;
 
     private CancellationToken? _token;
+
+    private readonly SemaphoreSlim _loginGate = new(1, 1);
+    private readonly CancellationTokenSource _qrLifetime = new();
 
     private readonly ConcurrentDictionary<string, Timer> _timers = new();
 
@@ -49,7 +51,6 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
         _timers[HeartBeatTag] = new Timer(OnHeartBeat);
         _timers[SsoHeartBeatTag] = new Timer(OnSsoHeartBeat);
-        _timers[QueryStateTag] = new Timer(OnQueryState, null, Timeout.Infinite, 2000);
         _timers[ExchangeEmpTag] = new Timer(OnExchangeEmp);
     }
 
@@ -72,6 +73,19 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
     public async Task<bool> Login(long uin, string? password, CancellationToken token, bool sessionOnly = false)
     {
+        await _loginGate.WaitAsync(token);
+        try
+        {
+            return await _context.RunMessageOperationAsync(() => LoginCore(uin, password, token, sessionOnly), token);
+        }
+        finally
+        {
+            _loginGate.Release();
+        }
+    }
+
+    private async Task<bool> LoginCore(long uin, string? password, CancellationToken token, bool sessionOnly)
+    {
         _token = token;
 
         using var registration = token.UnsafeRegister(_ =>
@@ -83,7 +97,8 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
         if (!_context.SocketContext.Connected)
         {
-            await _context.SocketContext.Connect();
+            await _context.SocketContext.Connect().WaitAsync(token);
+            token.ThrowIfCancellationRequested();
             _timers[HeartBeatTag].Change(0, 2000);
         }
 
@@ -266,10 +281,7 @@ internal class WtExchangeLogic : ILogic, IDisposable
                     var transEmp31 = await _context.EventContext.SendEvent<TransEmp31EventResp>(new TransEmp31EventReq(sig));
 
                     _context.Keystore.State.QrSig = transEmp31.QrSig;
-                    _transEmpSource = new TaskCompletionSource<bool>();
-                    await _timers[QueryStateTag].DisposeAsync();
-                    _timers[QueryStateTag] = new Timer(OnQueryState, true, 0, 2000);
-                    if (await _transEmpSource.Task) return await Online();
+                    if (await QueryQrCodeLogin(true)) return await Online();
                     break;
                 default:
                     _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.State, result.Tips);
@@ -281,16 +293,14 @@ internal class WtExchangeLogic : ILogic, IDisposable
         if (string.IsNullOrEmpty(password))
         {
             _context.LogInfo(Tag, "Password is empty or null, use QRCode Login");
+            ResetQrCodeLogin();
 
             var transEmp31 = await _context.EventContext.SendEvent<TransEmp31EventResp>(new TransEmp31EventReq(null));
 
-            _transEmpSource = new TaskCompletionSource<bool>();
-            _context.EventInvoker.PostEvent(new BotQrCodeEvent(transEmp31.Url, transEmp31.Image));
-
             _context.Keystore.State.QrSig = transEmp31.QrSig;
-            _timers[QueryStateTag].Change(0, 2000);
+            await _context.EventInvoker.PostEventAsync(new BotQrCodeEvent(transEmp31.Url, transEmp31.Image));
 
-            if (await _transEmpSource.Task) return await Online();
+            if (await QueryQrCodeLogin(false)) return await Online();
         }
         else
         {
@@ -439,6 +449,7 @@ internal class WtExchangeLogic : ILogic, IDisposable
         {
             _context.SetOnlineDevices(null);
             var infoSync = await _context.EventContext.SendEvent<InfoSyncEventResp>(new InfoSyncEventReq());
+            _token?.ThrowIfCancellationRequested();
             if (infoSync.Message == "register success")
             {
                 _context.EventInvoker.PostEvent(new BotOnlineEvent(BotOnlineEvent.Reasons.Login));
@@ -475,69 +486,69 @@ internal class WtExchangeLogic : ILogic, IDisposable
         await _context.EventContext.SendEvent<SsoHeartBeatEventResp>(new SsoHeartBeatEventReq());
     });
 
-    private void OnQueryState(object? state) => Task.Run(async () =>
+    private async Task<bool> QueryQrCodeLogin(bool isUnusual)
     {
-        if (_transEmpSource == null) return;
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_token ?? default, _qrLifetime.Token);
+        return await _context.RunMessageOperationAsync(() => QrLoginFlow.Run(
+            () => _context.EventContext.SendEvent<TransEmp12EventResp>(new TransEmp12EventReq()).AsTask(),
+            response => CompleteQrCodeLogin(response, isUnusual),
+            state => _context.EventInvoker.PostEventAsync(new BotQrCodeQueryEvent((BotQrCodeQueryEvent.TransEmpState)state)),
+            cancellation.Token), cancellation.Token);
+    }
 
-        bool isUnusual = (bool?)state ?? false;
-        var transEmp12 = await _context.EventContext.SendEvent<TransEmp12EventResp>(new TransEmp12EventReq());
+    private void ResetQrCodeLogin()
+    {
+        // Failed session/easy login tickets must not authenticate a new QR exchange.
+        var keystore = _context.Keystore;
+        keystore.WLoginSigs = new WLoginSigs();
+        keystore.WLoginSigs.Clear();
+        keystore.Uin = 0;
+        keystore.Uid = string.Empty;
+        keystore.BotInfo = null;
+        keystore.State.QrSig = null;
+        keystore.State.KeyExchangeSession = null;
+        keystore.State.Cookie = null;
+    }
 
-        _context.EventInvoker.PostEvent(new BotQrCodeQueryEvent((BotQrCodeQueryEvent.TransEmpState)transEmp12.State));
+    private async Task<bool> CompleteQrCodeLogin(TransEmp12EventResp response, bool isUnusual)
+    {
+        _token?.ThrowIfCancellationRequested();
+        var data = response.Data!.Value;
+        _context.Keystore.WLoginSigs.TgtgtKey = data.TgtgtKey;
+        _context.Keystore.WLoginSigs.NoPicSig = data.NoPicSig;
+        _context.Keystore.WLoginSigs.A1 = data.TempPassword;
+        _context.Keystore.Uin = response.Uin;
 
-        switch (transEmp12)
+        return await ExchangeQrCodeTickets(isUnusual);
+    }
+
+    private async Task<bool> ExchangeQrCodeTickets(bool isUnusual)
+    {
+        if (isUnusual)
         {
-            case { State: TransEmp12EventResp.TransEmpState.Confirmed, Data: { } data }:
-                _context.Keystore.WLoginSigs.TgtgtKey = data.TgtgtKey;
-                _context.Keystore.WLoginSigs.NoPicSig = data.NoPicSig;
-                _context.Keystore.WLoginSigs.A1 = data.TempPassword;
-                _context.Keystore.Uin = transEmp12.Uin;
-
-                _timers[QueryStateTag].Change(Timeout.Infinite, Timeout.Infinite);
-
-                if (isUnusual)
-                {
-                    var result = await _context.EventContext.SendEvent<UnusualEasyLoginEventResp>(new UnusualEasyLoginEventReq());
-
-                    if (result.State == NTLoginRetCode.LOGIN_SUCCESS)
-                    {
-                        _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
-                        _transEmpSource.TrySetResult(true);
-                    }
-                    else
-                    {
-                        _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.State, result.Tips);
-                        _transEmpSource.TrySetResult(false);
-                    }
-
-                    _context.EventInvoker.PostEvent(new BotLoginEvent((int)result.State, result.Tips));
-                }
-                else
-                {
-                    var result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.Tgtgt));
-
-                    if (result.RetCode == 0)
-                    {
-                        ReadWLoginSigs(result.Tlvs);
-                        _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
-                        _transEmpSource.TrySetResult(true);
-                    }
-                    else
-                    {
-                        _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.RetCode, result.Error);
-                        _transEmpSource.TrySetResult(false);
-                    }
-
-                    _context.EventInvoker.PostEvent(new BotLoginEvent(result.RetCode, result.Error));
-                }
-                break;
-            case { State: TransEmp12EventResp.TransEmpState.Canceled or TransEmp12EventResp.TransEmpState.Invalid or TransEmp12EventResp.TransEmpState.CodeExpired }:
-                _context.LogCritical(Tag, "QR Code State: {0}", null, transEmp12.State);
-
-                _transEmpSource.TrySetResult(false);
-                _timers[QueryStateTag].Change(Timeout.Infinite, Timeout.Infinite);
-                break;
+            var result = await _context.EventContext.SendEvent<UnusualEasyLoginEventResp>(new UnusualEasyLoginEventReq());
+            await _context.EventInvoker.PostEventAsync(new BotLoginEvent((int)result.State, result.Tips));
+            if (result.State != NTLoginRetCode.LOGIN_SUCCESS)
+            {
+                _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.State, result.Tips);
+                return false;
+            }
         }
-    });
+        else
+        {
+            var result = await _context.EventContext.SendEvent<LoginEventResp>(new LoginEventReq(LoginEventReq.Command.Tgtgt));
+            await _context.EventInvoker.PostEventAsync(new BotLoginEvent(result.RetCode, result.Error));
+            if (result.RetCode != 0)
+            {
+                _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.RetCode, result.Error);
+                return false;
+            }
+            ReadWLoginSigs(result.Tlvs);
+        }
+
+        _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
+        return true;
+    }
 
     private void OnExchangeEmp(object? state) => Task.Run(async () =>
     {
@@ -654,6 +665,7 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
     public void Dispose()
     {
+        _qrLifetime.Cancel();
         _transEmpSource?.TrySetCanceled();
         _captchaSource?.TrySetCanceled();
         _smsSource?.TrySetCanceled();

@@ -78,12 +78,20 @@ internal class SocketContext : IClientListener, IDisposable
     
     public async Task<bool> Connect()
     {
+        _lifetime.Token.ThrowIfCancellationRequested();
         if (_client.Connected) return true;
         _intentionalDisconnect = false;
         
         var servers = await ResolveDns();
+        _lifetime.Token.ThrowIfCancellationRequested();
         if (_config.GetOptimumServer) await SortServers(servers);
+        _lifetime.Token.ThrowIfCancellationRequested();
         bool connected = await _client.Connect(servers[0]);
+        if (_lifetime.IsCancellationRequested)
+        {
+            _client.Disconnect();
+            _lifetime.Token.ThrowIfCancellationRequested();
+        }
         
         if (connected) _context.LogInfo(Tag, "Connected to the server {0}", servers[0]);
         else _context.LogError(Tag, "Failed to connect to the server {0}", null,servers[0]);

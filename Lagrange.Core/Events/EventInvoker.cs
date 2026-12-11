@@ -54,7 +54,9 @@ public sealed class EventInvoker(BotContext context) : IDisposable
         _asyncHandlers.TryRemove(typeof(TEvent), out _);
     }
 
-    internal void PostEvent<T>(T ev) where T : EventBase => Task.Run(async () =>
+    internal void PostEvent<T>(T ev) where T : EventBase => Task.Run(() => PostEventAsync(ev));
+
+    internal async Task PostEventAsync<T>(T ev) where T : EventBase
     {
         await context.EventContext.HandleOutgoingEvent(ev);
 
@@ -79,7 +81,7 @@ public sealed class EventInvoker(BotContext context) : IDisposable
             }
             PostEvent(new BotLogEvent(Tag, LogLevel.Error, ex.ToString(), ex));
         }
-    });
+    }
 
     public void Dispose()
     {
