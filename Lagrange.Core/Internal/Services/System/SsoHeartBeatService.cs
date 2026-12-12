@@ -25,7 +25,7 @@ internal class SsoHeartBeatService : BaseService<SsoHeartBeatEventReq, SsoHeartB
     }
 }
 
-[EventSubscribe<SsoHeartBeatEventReq>(Protocols.Android)]
+[EventSubscribe<SsoHeartBeatEventReq>(Protocols.Android | Protocols.IPad | Protocols.Harmony)]
 [Service("trpc.qq_new_tech.status_svc.StatusService.SsoHeartBeat")]
 internal class SsoHeartBeatServiceAndroid : BaseService<SsoHeartBeatEventReq, SsoHeartBeatEventResp>
 {

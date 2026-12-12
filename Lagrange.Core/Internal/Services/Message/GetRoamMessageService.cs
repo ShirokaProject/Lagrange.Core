@@ -16,7 +16,7 @@ internal class GetRoamMessageService : BaseService<GetRoamMessageEventReq, GetRo
         {
             PeerUid = input.PeerUid,
             Time = input.Time,
-            Random = 0,
+            Random = input.Random,
             Count = input.Count,
             Direction = 1 // Search older messages from the supplied timestamp.
         };
@@ -27,6 +27,11 @@ internal class GetRoamMessageService : BaseService<GetRoamMessageEventReq, GetRo
     protected override ValueTask<GetRoamMessageEventResp> Parse(ReadOnlyMemory<byte> input, BotContext context)
     {
         var packet = ProtoHelper.Deserialize<SsoGetRoamMsgRsp>(input.Span);
-        return ValueTask.FromResult(new GetRoamMessageEventResp(packet.Messages));
+        return ValueTask.FromResult(new GetRoamMessageEventResp(packet.Messages)
+        {
+            IsComplete = packet.IsComplete,
+            Timestamp = packet.Timestamp,
+            Random = packet.Random
+        });
     }
 }

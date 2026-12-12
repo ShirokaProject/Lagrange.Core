@@ -9,7 +9,7 @@ using Lagrange.Core.Utility.Binary;
 
 namespace Lagrange.Core.Internal.Services.Login;
 
-[EventSubscribe<UinResolveEventReq>(Protocols.Android)]
+[EventSubscribe<UinResolveEventReq>(Protocols.Android | Protocols.Harmony)]
 [Service("wtlogin.name2uin", RequestType.D2Auth, EncryptType.EncryptEmpty)]
 internal class UinResolveService : BaseService<UinResolveEventReq, UinResolveEventResp>
 {

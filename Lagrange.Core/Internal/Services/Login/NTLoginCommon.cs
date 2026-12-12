@@ -64,15 +64,16 @@ internal static class NTLoginCommon
         var buffer = AesGcmProvider.Decrypt(forward.Buffer, session.SessionKey);
 
         var login = ProtoHelper.Deserialize<Packets.Login.NTLoginCommon>(buffer);
-        if (login.Head.ErrorInfo.ErrCode != 0)
+        if (login.Head.Cookie is { CookieContent.Length: > 0 }) context.Keystore.State.Cookie = login.Head.Cookie.CookieContent;
+        if (login.Head.ErrorInfo is { ErrCode: not 0 })
         {
             info = login.Head.ErrorInfo;
-            resp = ProtoHelper.Deserialize<T>(login.Body.Span);
+            resp = login.Body.IsEmpty ? default! : ProtoHelper.Deserialize<T>(login.Body.Span);
             return (NTLoginRetCode)login.Head.ErrorInfo.ErrCode;
         }
 
         info = null;
-        resp = ProtoHelper.Deserialize<T>(login.Body.Span);
+        resp = login.Body.IsEmpty ? default! : ProtoHelper.Deserialize<T>(login.Body.Span);
         return NTLoginRetCode.LOGIN_SUCCESS;
     }
     
@@ -109,7 +110,12 @@ internal static class NTLoginCommon
             UserInfo = new NTLoginUserInfo { Account = context.Keystore.Uin.ToString() },
             ClientInfo = new NTLoginClientInfo
             {
-                DeviceType = context.AppInfo.Os,
+                DeviceType = context.Config.Protocol switch
+                {
+                    Protocols.IPad => context.AppInfo.DeviceModel ?? "iPad13,16",
+                    Protocols.Harmony => context.AppInfo.DeviceModel ?? "ALN-AL00",
+                    _ => context.AppInfo.Os
+                },
                 DeviceName = context.Keystore.DeviceName,
                 Platform = context.Config.Protocol switch
                 {
@@ -117,13 +123,18 @@ internal static class NTLoginCommon
                     Protocols.MacOs => NTLoginPlatform.PLATFORM_MAC,
                     Protocols.Linux => NTLoginPlatform.PLATFORM_LINUX,
                     Protocols.AndroidPad or Protocols.AndroidPhone => NTLoginPlatform.PLATFORM_ANDROID,
+                    // NTLoginWrapper.loginConfig uses the native iOS platform enum (1) on QQ iPad 9.3.86.
+                    Protocols.IPad => NTLoginPlatform.PLATFORM_IOS,
+                    Protocols.Harmony => NTLoginPlatform.PLATFORM_HARMONY,
                     _ => NTLoginPlatform.PLATFORM_UNKNOWN
                 },
                 Guid = context.Keystore.Guid
             },
             AppInfo = new NTLoginAppInfo
             {
-                Version = context.AppInfo.Kernel,
+                Version = context.Config.Protocol is Protocols.IPad or Protocols.Harmony
+                    ? context.AppInfo.PtVersion
+                    : context.AppInfo.Kernel,
                 AppId = context.AppInfo.AppId,
                 AppName = context.AppInfo.PackageName,
                 Qua = context.AppInfo.Qua,

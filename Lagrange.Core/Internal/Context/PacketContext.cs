@@ -29,7 +29,7 @@ internal class PacketContext
         SignProvider = context.Config.SignProvider ?? context.Config.Protocol switch
         {
             Protocols.Linux or Protocols.Windows or Protocols.MacOs => new DefaultBotSignProvider(),
-            Protocols.AndroidPhone or Protocols.AndroidPad => new DefaultAndroidBotSignProvider(),
+            Protocols.AndroidPhone or Protocols.AndroidPad or Protocols.IPad or Protocols.Harmony => new DefaultAndroidBotSignProvider(),
             _ => throw new ArgumentOutOfRangeException(nameof(context.Config.Protocol))
         };
 
@@ -59,7 +59,7 @@ internal class PacketContext
                 {
                     case RequestType.D2Auth:
                     {
-                        var protocol = _context.Config.Protocol.IsAndroid() &&
+                        var protocol = (_context.Config.Protocol.IsAndroid() || _context.Config.Protocol.IsHarmony()) &&
                                        packet.Command.StartsWith("wtlogin.", StringComparison.Ordinal)
                             ? _context.AppInfo.WtLoginSsoProtocol : 12;
                         if (SignProvider.IsWhiteListCommand(packet.Command))

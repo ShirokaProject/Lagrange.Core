@@ -36,7 +36,7 @@ internal class LoginService : BaseService<LoginEventReq, LoginEventResp>
     }
 }
 
-[EventSubscribe<LoginEventReq>(Protocols.Android)]
+[EventSubscribe<LoginEventReq>(Protocols.Android | Protocols.Harmony)]
 [Service("wtlogin.login", RequestType.D2Auth, EncryptType.EncryptEmpty)]
 internal class LoginServiceAndroid : BaseService<LoginEventReq, LoginEventResp>
 {

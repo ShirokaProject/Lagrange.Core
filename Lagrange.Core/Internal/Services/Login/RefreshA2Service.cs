@@ -5,7 +5,7 @@ using Lagrange.Core.Services;
 
 namespace Lagrange.Core.Internal.Services.Login;
 
-[EventSubscribe<RefreshA2EventReq>(Protocols.Android)]
+[EventSubscribe<RefreshA2EventReq>(Protocols.Android | Protocols.Harmony)]
 [Service("trpc.login.ecdh.EcdhService.SsoNTLoginRefreshA2")]
 internal class RefreshA2Service : BaseService<RefreshA2EventReq, RefreshA2EventResp>
 {

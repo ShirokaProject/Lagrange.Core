@@ -17,7 +17,7 @@ internal class SsoPacker(BotContext context) : StructBase(context)
     public BinaryPacket BuildProtocol12(BotSsoPacket sso, SsoSecureInfo? secInfo)
     {
         var head = new BinaryPacket(stackalloc byte[0x200]);
-        var legacy = _context.Config.Protocol.IsAndroid() && AppInfo.WtLoginSsoProtocol == 10 &&
+        var legacy = (_context.Config.Protocol.IsAndroid() || _context.Config.Protocol.IsHarmony()) && AppInfo.WtLoginSsoProtocol == 10 &&
                      sso.Command.StartsWith("wtlogin.", StringComparison.Ordinal);
         
         head.Write(sso.Sequence); // sequence
@@ -108,7 +108,7 @@ internal class SsoPacker(BotContext context) : StructBase(context)
             SecInfo = secInfo
         };
 
-        if (_context.Config.Protocol.IsAndroid())
+        if (_context.Config.Protocol.IsMobile())
         {
             reserved.MsgType = 32;
             reserved.NtCoreVersion = 100;

@@ -256,9 +256,9 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
     private async Task<bool> ManualLogin(long uin, string? password)
     {
-        if (string.IsNullOrEmpty(password) && _context.Config.Protocol.IsAndroid())
+        if (string.IsNullOrEmpty(password) && _context.Config.Protocol.IsMobile())
         {
-            _context.LogCritical(Tag, "Android Platform can not use QRLogin, Please fill in password");
+            _context.LogCritical(Tag, "{0} Platform can not use QRLogin, Please fill in password", null, _context.Config.Protocol);
             return false;
         }
 
@@ -306,7 +306,7 @@ internal class WtExchangeLogic : ILogic, IDisposable
         {
             _context.LogInfo(Tag, "Password is filled, try to login");
 
-            if (_context.Config.Protocol.IsAndroid())
+            if (_context.Config.Protocol.IsAndroid() || _context.Config.Protocol.IsHarmony())
             {
                 _context.Keystore.Uin = uin;
                 _context.Keystore.WLoginSigs.TgtgtKey = new byte[16];
@@ -319,6 +319,8 @@ internal class WtExchangeLogic : ILogic, IDisposable
             else
             {
                 _context.Keystore.Uin = uin;
+                if (_context.Keystore.WLoginSigs.TgtgtKey.Length != 16)
+                    _context.Keystore.WLoginSigs.TgtgtKey = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16);
                 if (_context.Keystore.State.KeyExchangeSession is null && !await KeyExchange()) return false;
 
                 var result = await _context.EventContext.SendEvent<PasswordLoginEventResp>(new PasswordLoginEventReq(password, null));
@@ -355,7 +357,9 @@ internal class WtExchangeLogic : ILogic, IDisposable
                                 Uint32UrlType = 0,
                                 StrDevAuthToken = parsed["sig"] ?? "",
                                 StrUinToken = parsed["uin-token"] ?? "",
-                                StrDevType = _context.AppInfo.Os,
+                                StrDevType = _context.Config.Protocol.IsIPad()
+                                    ? _context.AppInfo.DeviceModel ?? _context.AppInfo.Os
+                                    : _context.AppInfo.Os,
                                 StrDevName = _context.Keystore.DeviceName
                             });
                             var response = await (_client ??= new HttpClient()).PostAsync(interfaceUrl, new StringContent(request, Encoding.UTF8, "application/json"));
@@ -456,7 +460,7 @@ internal class WtExchangeLogic : ILogic, IDisposable
                 _context.IsOnline = true;
 
                 _timers[SsoHeartBeatTag].Change(0, 270 * 1000);
-                if (_context.Config.Protocol.IsAndroid() && _context.Config.AutoReLogin)
+                if ((_context.Config.Protocol.IsAndroid() || _context.Config.Protocol.IsHarmony()) && _context.Config.AutoReLogin)
                     _timers[ExchangeEmpTag].Change(TimeSpan.FromDays(1), TimeSpan.FromDays(1));
                 return true;
             }
@@ -565,7 +569,8 @@ internal class WtExchangeLogic : ILogic, IDisposable
     public async Task RefreshSession(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (!_context.Config.Protocol.IsAndroid()) throw new NotSupportedException("此续期入口仅用于 Android。");
+        if (!_context.Config.Protocol.IsAndroid() && !_context.Config.Protocol.IsHarmony())
+            throw new NotSupportedException("此续期入口仅用于 Android / Harmony。");
         var result = await _context.EventContext.SendEvent<ExchangeEmpEventResp>(new ExchangeEmpEventReq(ExchangeEmpEventReq.Command.RefreshByA1)).AsTask().WaitAsync(token);
         if (result.RetCode != 0) throw new InvalidOperationException($"Android 凭据续期失败: {result.RetCode}");
         ReadWLoginSigs(result.Tlvs);

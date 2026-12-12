@@ -34,6 +34,8 @@ internal class DefaultBotSignProvider : BotSignProvider, IDisposable
         Protocols.Linux => $"https://sign.lagrangecore.org/api/sign/{Context.AppInfo.AppClientVersion}",
         Protocols.AndroidPhone => throw new NotSupportedException("AndroidPhone is not supported"),
         Protocols.AndroidPad => throw new NotSupportedException("AndroidPad is not supported"),
+        Protocols.IPad => throw new NotSupportedException("IPad is not supported"),
+        Protocols.Harmony => throw new NotSupportedException("Harmony is not supported"),
         _ => throw new ArgumentOutOfRangeException()
     };
 

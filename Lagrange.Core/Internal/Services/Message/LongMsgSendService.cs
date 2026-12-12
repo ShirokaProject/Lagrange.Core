@@ -51,13 +51,13 @@ internal class LongMsgSendService : BaseService<LongMsgSendEventReq, LongMsgSend
             },
             Attr = new LongMsgAttr
             {
-                SubCmd = context.Config.Protocol.IsAndroid() ? 3u : 4u, // 1 -> Android 2 -> NTPC 0 -> Undefined
+                SubCmd = context.Config.Protocol.IsMobile() ? 3u : 4u, // 1 -> Android 2 -> NTPC 0 -> Undefined
                 ClientType = context.Config.Protocol switch
                 {
                     Protocols.Windows or Protocols.MacOs or Protocols.Linux => 1u,
-                    Protocols.AndroidPhone => 2u,
+                    Protocols.AndroidPhone or Protocols.Harmony => 2u,
                     // Protocols.IOS => 3u,
-                    // Protocols.IPad => 4u,
+                    Protocols.IPad => 4u,
                     Protocols.AndroidPad => 5u,
                     _ => 0u
                 },
@@ -66,8 +66,8 @@ internal class LongMsgSendService : BaseService<LongMsgSendEventReq, LongMsgSend
                     Protocols.Windows => 3u,
                     Protocols.Linux => 6u,
                     Protocols.MacOs => 7u,
-                    // Protocols.IOS => 8u,
-                    Protocols.AndroidPad or Protocols.AndroidPhone => 9u,
+                    Protocols.IPad => 8u,
+                    Protocols.AndroidPad or Protocols.AndroidPhone or Protocols.Harmony => 9u,
                     _ => 0u
                 },
                 ProxyType = 0

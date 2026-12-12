@@ -5,7 +5,7 @@ using Lagrange.Core.Services;
 
 namespace Lagrange.Core.Internal.Services.Login;
 
-[EventSubscribe<RefreshTicketEventReq>(Protocols.Android)]
+[EventSubscribe<RefreshTicketEventReq>(Protocols.Android | Protocols.Harmony)]
 [Service("trpc.login.ecdh.EcdhService.SsoNTLoginRefreshTicket")]
 internal class RefreshTicketService : BaseService<RefreshTicketEventReq, RefreshTicketEventResp>
 {

@@ -14,5 +14,14 @@ internal static class ProtocolExt
     public static bool IsPC(this Protocols protocol) => (protocol & ~Protocols.PC) == Protocols.None;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsIPad(this Protocols protocol) => protocol == Protocols.IPad;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsHarmony(this Protocols protocol) => protocol == Protocols.Harmony;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsMobile(this Protocols protocol) => (protocol & ~(Protocols.Android | Protocols.IPad | Protocols.Harmony)) == Protocols.None;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsGroup(this BotMessage message) => message.Contact is BotGroupMember;
 }

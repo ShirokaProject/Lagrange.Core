@@ -253,9 +253,9 @@ internal ref struct Tlv : IDisposable
     public void Tlv124Android()
     {
         WriteTlv(0x124);
-        
-        _writer.Write("android", Prefix.Int16 | Prefix.LengthOnly);
-        _writer.Write("13", Prefix.Int16 | Prefix.LengthOnly); // os version
+        var isHarmony = _context.Config.Protocol == Protocols.Harmony;
+        _writer.Write(isHarmony ? "harmony" : "android", Prefix.Int16 | Prefix.LengthOnly);
+        _writer.Write(isHarmony ? _appInfo.OsVersion ?? "5.0.0" : "13", Prefix.Int16 | Prefix.LengthOnly); // os version
         _writer.Write<short>(0x02); // network type
         _writer.Write("", Prefix.Int16 | Prefix.LengthOnly); // sim info
         _writer.Write("wifi", Prefix.Int32 | Prefix.LengthOnly); // apn
@@ -266,15 +266,15 @@ internal ref struct Tlv : IDisposable
     public void Tlv128()
     {
         WriteTlv(0x128);
-        
+        var isHarmony = _context.Config.Protocol == Protocols.Harmony;
         _writer.Write((ushort)0);
         _writer.Write((byte)0); // guid new
         _writer.Write((byte)0); // guid available
         _writer.Write((byte)0); // guid changed
         _writer.Write(0u); // guid flag
-        _writer.Write(_appInfo.Os, Prefix.Int16 | Prefix.LengthOnly);
+        _writer.Write(isHarmony ? _appInfo.DeviceModel ?? "ALN-AL00" : _appInfo.Os, Prefix.Int16 | Prefix.LengthOnly);
         _writer.Write(_keystore.Guid, Prefix.Int16 | Prefix.LengthOnly);
-        _writer.Write(ReadOnlySpan<char>.Empty, Prefix.Int16 | Prefix.LengthOnly); // brand
+        _writer.Write(isHarmony ? _appInfo.DeviceBrand ?? "HUAWEI" : "", Prefix.Int16 | Prefix.LengthOnly); // brand
         
         _writer.ExitLengthBarrier<short>(false);
     }
@@ -624,18 +624,33 @@ internal ref struct Tlv : IDisposable
     public void Tlv52D()
     {
         WriteTlv(0x52D);
-        
-        var report = new DeviceReport
-        {
-            BootId = "unknown",
-            ProcVersion = "Linux version 4.19.157-perf-g92c089fc2d37 (builder@pangu-build-component-vendor-272092-qncbv-vttl3-61r9m) (clang version 10.0.7 for Android NDK, GNU ld (binutils-2.27-bd24d23f) 2.27.0.20170315) #1 SMP PREEMPT Wed Jun 5 13:27:08 UTC 2024",
-            CodeName = "REL",
-            Bootloader = "V816.0.6.0.TKHCNXM",
-            Fingerprint = "Redmi/alioth/alioth:13/TKQ1.221114.001/V816.0.6.0.TKHCNXM:user/release-keys",
-            AndroidId = _keystore.AndroidId,
-            BaseBand = "",
-            InnerVersion = "V816.0.6.0.TKHCNXM"
-        };
+
+        var isHarmony = _context.Config.Protocol == Protocols.Harmony;
+        var osBuild = _appInfo.OsBuild ?? "5.0.0.123";
+        var model = _appInfo.DeviceModel ?? "ALN-AL00";
+        var report = isHarmony
+            ? new DeviceReport
+            {
+                BootId = "unknown",
+                ProcVersion = _appInfo.KernelVersion ?? "Linux version 5.10.198-ohos",
+                CodeName = "REL",
+                Bootloader = osBuild,
+                Fingerprint = _appInfo.DeviceFingerprint ?? $"{model} {osBuild}(SP8C00E123R4P2)",
+                AndroidId = _keystore.AndroidId,
+                BaseBand = "",
+                InnerVersion = osBuild
+            }
+            : new DeviceReport
+            {
+                BootId = "unknown",
+                ProcVersion = "Linux version 4.19.157-perf-g92c089fc2d37 (builder@pangu-build-component-vendor-272092-qncbv-vttl3-61r9m) (clang version 10.0.7 for Android NDK, GNU ld (binutils-2.27-bd24d23f) 2.27.0.20170315) #1 SMP PREEMPT Wed Jun 5 13:27:08 UTC 2024",
+                CodeName = "REL",
+                Bootloader = "V816.0.6.0.TKHCNXM",
+                Fingerprint = "Redmi/alioth/alioth:13/TKQ1.221114.001/V816.0.6.0.TKHCNXM:user/release-keys",
+                AndroidId = _keystore.AndroidId,
+                BaseBand = "",
+                InnerVersion = "V816.0.6.0.TKHCNXM"
+            };
         ProtoHelper.Serialize(ref _writer, report);
         
         _writer.ExitLengthBarrier<short>(false);
@@ -643,6 +658,8 @@ internal ref struct Tlv : IDisposable
 
     public void Tlv544(byte[] energy)
     {
+        // Matches PatchHarmony/VerifyHarmony: Harmony O3-only mode omits TLV 0x544 rather than emitting an empty placeholder.
+        if (_context.Config.Protocol == Protocols.Harmony && energy.Length == 0) return;
         WriteTlv(0x544);
         
         _writer.Write(energy);
@@ -679,6 +696,8 @@ internal ref struct Tlv : IDisposable
     
     public void Tlv553(byte[] fekitAttach)
     {
+        // Matches PatchHarmony/VerifyHarmony: Harmony O3-only mode omits TLV 0x553 rather than emitting an empty placeholder.
+        if (_context.Config.Protocol == Protocols.Harmony && fekitAttach.Length == 0) return;
         WriteTlv(0x553);
         
         _writer.Write(fekitAttach);

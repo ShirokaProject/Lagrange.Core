@@ -27,5 +27,5 @@ internal partial class SsoGetC2CMsgRsp
 
     [ProtoMember(4)] public ulong EndSequence { get; set; }
     
-    [ProtoMember(7)] public List<CommonMessage> Messages { get; set; }
+    [ProtoMember(7)] public List<CommonMessage> Messages { get; set; } = [];
 }

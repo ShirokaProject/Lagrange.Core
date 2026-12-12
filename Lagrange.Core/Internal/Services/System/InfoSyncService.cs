@@ -62,12 +62,14 @@ internal class InfoSyncService : BaseService<InfoSyncEventReq, InfoSyncEventResp
     }
 }
 
-[EventSubscribe<InfoSyncEventReq>(Protocols.Android)]
+[EventSubscribe<InfoSyncEventReq>(Protocols.Android | Protocols.IPad | Protocols.Harmony)]
 [Service("trpc.msg.register_proxy.RegisterProxy.SsoInfoSync")]
 internal class InfoSyncServiceAndroid : BaseService<InfoSyncEventReq, InfoSyncEventResp>
 {
     protected override ValueTask<ReadOnlyMemory<byte>> Build(InfoSyncEventReq input, BotContext context)
     {
+        var isIpad = context.Config.Protocol == Protocols.IPad;
+        var isHarmony = context.Config.Protocol == Protocols.Harmony;
         var packet = new SsoInfoSyncRequest
         {
             SyncFlag = 735,
@@ -98,13 +100,21 @@ internal class InfoSyncServiceAndroid : BaseService<InfoSyncEventReq, InfoSyncEv
                 DeviceInfo = new DeviceInfo
                 {
                     DevName = context.Keystore.DeviceName,
-                    DevType = "alioth",
-                    OsVer = "13",
-                    Brand = "MIUI",
-                    VendorOsName = "V816",
+                    DevType = isIpad ? context.AppInfo.DeviceModel ?? "iPad13,16"
+                        : isHarmony ? context.AppInfo.DeviceModel ?? "ALN-AL00"
+                        : "alioth",
+                    OsVer = isIpad ? context.AppInfo.OsVersion ?? "17.7"
+                        : isHarmony ? context.AppInfo.OsVersion ?? "5.0.0"
+                        : "13",
+                    Brand = isIpad ? context.AppInfo.DeviceBrand ?? "Apple"
+                        : isHarmony ? context.AppInfo.DeviceBrand ?? "HUAWEI"
+                        : "MIUI",
+                    VendorOsName = isIpad ? "iPadOS"
+                        : isHarmony ? (string.IsNullOrWhiteSpace(context.AppInfo.VendorOs) ? "HarmonyOS" : context.AppInfo.VendorOs)
+                        : "V816",
                 },
                 SetMute = 0,
-                RegisterVendorType = 6,
+                RegisterVendorType = isIpad ? 0u : 6u,
                 RegType = 1,
                 BusinessInfo = new OnlineBusinessInfo { NotifySwitch = 1, BindUinNotifySwitch = 1 },
                 BatteryStatus = 0

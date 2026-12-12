@@ -9,8 +9,8 @@ using Lagrange.Core.Utility.Binary;
 
 namespace Lagrange.Core.Internal.Services.Login;
 
-[EventSubscribe<VerifyCodeEventReq>(Protocols.Android)]
-[EventSubscribe<CloseCodeEventReq>(Protocols.Android)]
+[EventSubscribe<VerifyCodeEventReq>(Protocols.Android | Protocols.Harmony)]
+[EventSubscribe<CloseCodeEventReq>(Protocols.Android | Protocols.Harmony)]
 [Service("wtlogin.qrlogin")]
 internal class QrLoginService : BaseService<ProtocolEvent, ProtocolEvent>
 {

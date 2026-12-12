@@ -28,10 +28,7 @@ internal class MessagingLogic(BotContext context) : ILogic
         }
         else
         {
-            var peerUid = (await ResolvePrivateMessageContact(peerUin)).Uid;
-            var response = await context.EventContext.SendEvent<GetC2CMessageEventResp>(
-                new GetC2CMessageEventReq(peerUid, sequence, sequence));
-            messages = response.Chains;
+            messages = await GetPrivateMessageChains(peerUin, sequence, sequence);
         }
 
         // No segment conversion or media downloads: unknown elements remain accessible.
@@ -60,11 +57,68 @@ internal class MessagingLogic(BotContext context) : ILogic
 
     public async Task<List<BotMessage>> GetC2CMessage(long peerUin, ulong startSequence, ulong endSequence)
     {
-        var peerUid = (await ResolvePrivateMessageContact(peerUin)).Uid;
-        var result = await context.EventContext.SendEvent<GetC2CMessageEventResp>(new GetC2CMessageEventReq(peerUid, startSequence, endSequence));
-        var messages = new List<BotMessage>(result.Chains.Count);
-        foreach (var chain in result.Chains) messages.Add(await _packer.ParsePrivateHistoryAsync(chain));
+        var chains = await GetPrivateMessageChains(peerUin, startSequence, endSequence);
+        var messages = new List<BotMessage>(chains.Count);
+        foreach (var chain in chains) messages.Add(await _packer.ParsePrivateHistoryAsync(chain));
         return messages;
+    }
+
+    private async Task<List<CommonMessage>> GetPrivateMessageChains(long peerUin, ulong startSequence, ulong endSequence)
+    {
+        var peerUid = (await ResolvePrivateMessageContact(peerUin)).Uid;
+        var single = startSequence == endSequence;
+        List<CommonMessage> chains;
+        try
+        {
+            var result = await context.EventContext.SendEvent<GetC2CMessageEventResp>(
+                new GetC2CMessageEventReq(peerUid, startSequence, endSequence));
+            chains = result.Chains;
+        }
+        catch (OperationException ex) when (single && ex.Result == 100000301)
+        {
+            // QQ can reject an otherwise valid private quote sequence with an empty-storage result.
+            chains = [];
+        }
+        if (!single) return chains;
+
+        var exact = FindMatch(chains);
+        if (exact is not null) return [exact];
+
+        // Search at most 300 recent records; SourceMsg may identify the client sequence.
+        // Keep CommonMessage bytes intact and defer all entity/media processing until a match.
+        uint time = checked((uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        uint random = 0;
+        var seen = new HashSet<(uint Time, uint Random)>();
+        for (var page = 0; page < 10 && seen.Add((time, random)); page++)
+        {
+            context.MessageOperationCancellation.ThrowIfCancellationRequested();
+            var result = await context.EventContext.SendEvent<GetRoamMessageEventResp>(
+                new GetRoamMessageEventReq(peerUid, time, 30) { Random = random });
+            exact = FindMatch(result.Chains);
+            if (exact is not null) return [exact];
+            if (result.IsComplete || result.Timestamp == 0 || result.Chains.Count == 0) break;
+            time = result.Timestamp;
+            random = result.Random;
+        }
+        return [];
+
+        CommonMessage? FindMatch(List<CommonMessage> messages)
+        {
+            CommonMessage? clientMatch = null;
+            var ambiguous = false;
+            foreach (var message in messages)
+            {
+                if (message.ContentHead.Type is not (166 or 208 or 529) ||
+                    !(message.RoutingHead.FromUin == peerUin && message.RoutingHead.ToUin == context.BotUin ||
+                      message.RoutingHead.FromUin == context.BotUin && message.RoutingHead.ToUin == peerUin)) continue;
+                // Prefer the public message ID; only use an unambiguous nonzero client sequence as an alias.
+                if (message.ContentHead.Sequence == startSequence) return message;
+                if (startSequence == 0 || message.ContentHead.ClientSequence != startSequence) continue;
+                if (clientMatch is not null) ambiguous = true;
+                clientMatch = message;
+            }
+            return ambiguous ? null : clientMatch;
+        }
     }
 
     public async Task<BotMessage> SendFriendMessage(long friendUin, MessageChain chain)

@@ -24,7 +24,7 @@ internal class WtLogin : StructBase
     public WtLogin(BotContext context) : base(context)
     {
         _context = context;
-        if (context.Config.Protocol.IsAndroid() && AppInfo.WtLoginPublicKey is { } serverKey)
+        if ((context.Config.Protocol.IsAndroid() || context.Config.Protocol.IsHarmony()) && AppInfo.WtLoginPublicKey is { } serverKey)
         {
             var publicKey = Convert.FromHexString(serverKey);
             if (publicKey.Length != 65 || publicKey[0] != 4 || AppInfo.WtLoginKeyVersion == 0)

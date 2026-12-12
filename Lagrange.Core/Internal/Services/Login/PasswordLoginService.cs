@@ -14,12 +14,14 @@ file static class PasswordLoginCommon
 {
     internal static byte[] GenerateClientA1(PasswordLoginEventReq input, BotContext context)
     {
+        if (context.Keystore.WLoginSigs.TgtgtKey.Length != 16)
+            context.Keystore.WLoginSigs.TgtgtKey = RandomNumberGenerator.GetBytes(16);
+
         var md5 = MD5.HashData(Encoding.UTF8.GetBytes(input.Password));
         
-        var keyWriter = new BinaryPacket(stackalloc byte[16 + 4 + 4]);
+        var keyWriter = new BinaryPacket(stackalloc byte[16 + 8]);
         keyWriter.Write(md5);
-        keyWriter.Write(0); // empty 4 bytes
-        keyWriter.Write((uint)context.Keystore.Uin);
+        keyWriter.Write(context.Keystore.Uin);
         var key = MD5.HashData(keyWriter.CreateReadOnlySpan());
         
         var plainWriter = new BinaryPacket(stackalloc byte[100]);
@@ -45,7 +47,7 @@ file static class PasswordLoginCommon
     }
 }
 
-[EventSubscribe<PasswordLoginEventReq>(Protocols.PC)]
+[EventSubscribe<PasswordLoginEventReq>(Protocols.PC | Protocols.IPad)]
 [Service("trpc.login.ecdh.EcdhService.SsoNTLoginPasswordLogin", RequestType.D2Auth, EncryptType.EncryptEmpty)]
 internal class PasswordLoginService : BaseService<PasswordLoginEventReq, PasswordLoginEventResp>
 {
@@ -68,19 +70,27 @@ internal class PasswordLoginService : BaseService<PasswordLoginEventReq, Passwor
     protected override ValueTask<PasswordLoginEventResp> Parse(ReadOnlyMemory<byte> input, BotContext context)
     {
         var state = NTLoginCommon.Decode<NTLoginPasswordLoginRspBody>(context, input, out var info, out var resp);
-        if (state == NTLoginRetCode.LOGIN_SUCCESS) NTLoginCommon.SaveTicket(context, resp.Tickets);
-        
+        if (state == NTLoginRetCode.LOGIN_SUCCESS && resp is not null)
+        {
+            if (!string.IsNullOrEmpty(resp.Account?.Uid)) context.Keystore.Uid = resp.Account.Uid;
+            NTLoginCommon.SaveTicket(context, resp.Tickets);
+        }
+
+        var captchaUrl = !string.IsNullOrEmpty(resp?.SecCheck?.IframeUrl)
+            ? resp.SecCheck.IframeUrl
+            : info?.StrJumpUrl;
+
         return new ValueTask<PasswordLoginEventResp>(state switch
         {
             NTLoginRetCode.LOGIN_SUCCESS => new PasswordLoginEventResp(state, null, null),
-            NTLoginRetCode.LOGIN_ERROR_PROOF_WATER => new PasswordLoginEventResp(state, null, resp.SecCheck.IframeUrl),
+            NTLoginRetCode.LOGIN_ERROR_PROOF_WATER => new PasswordLoginEventResp(state, null, captchaUrl),
             _ when info is not null => new PasswordLoginEventResp(state, (info.StrTipsTitle, info.StrTipsContent), info.StrJumpUrl),
             _ => new PasswordLoginEventResp(state, null, null)
         });
     }
 }
 
-[EventSubscribe<PasswordLoginEventReq>(Protocols.Android)]
+[EventSubscribe<PasswordLoginEventReq>(Protocols.Android | Protocols.Harmony)]
 [Service("trpc.login.ecdh.EcdhService.SsoNTLoginPasswordLogin", RequestType.D2Auth, EncryptType.EncryptEmpty)]
 internal class PasswordLoginAndroidService : BaseService<PasswordLoginEventReq, PasswordLoginEventResp>
 {

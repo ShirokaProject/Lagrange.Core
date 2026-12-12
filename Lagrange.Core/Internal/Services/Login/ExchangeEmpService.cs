@@ -10,7 +10,7 @@ using Lagrange.Core.Utility.Cryptography;
 
 namespace Lagrange.Core.Internal.Services.Login;
 
-[EventSubscribe<ExchangeEmpEventReq>(Protocols.Android)]
+[EventSubscribe<ExchangeEmpEventReq>(Protocols.Android | Protocols.Harmony)]
 [Service("wtlogin.exchange_emp", RequestType.D2Auth, EncryptType.EncryptEmpty)]
 internal class ExchangeEmpService : BaseService<ExchangeEmpEventReq, ExchangeEmpEventResp>
 {

@@ -39,6 +39,25 @@ public class BotAppInfo
 
     public int WtLoginProductType { get; init; }
 
+    // Optional iPad / Harmony native device metadata (model/OS/build/WTLogin/report TLVs).
+    public string? DeviceBrand { get; init; }
+
+    public string? DeviceModel { get; init; }
+
+    public string? OsVersion { get; init; }
+
+    public string? OsBuild { get; init; }
+
+    public string? KernelVersion { get; init; }
+
+    public string? DeviceFingerprint { get; init; }
+
+    public int WtLoginClientVersion { get; init; }
+
+    public int WtLoginClientType { get; init; }
+
+    public Dictionary<string, string>? ReportTlvs { get; init; }
+
     private static readonly BotAppInfo Linux = new()
     {
         Os = "Linux",
@@ -173,6 +192,63 @@ public class BotAppInfo
         AppClientVersion = 0
     };
 
+    private static readonly BotAppInfo IPad = new()
+    {
+        Os = "iPadOS",
+        Kernel = "iPadOS",
+        VendorOs = "iPadOS",
+        Qua = "V1_IPH_SQ_RDM_ASSEMBLY3_9.3.86",
+        CurrentVersion = "9.3.86",
+        PtVersion = "9.3.86",
+        SsoVersion = 22,
+        PackageName = "com.tencent.mqq",
+        ApkSignatureMd5 = [],
+        SdkInfo = new WtLoginSdkInfo
+        {
+            SdkBuildTime = 0,
+            SdkVersion = "6.2.2.0803",
+            MiscBitMap = 0x0cf7fffc,
+            SubSigMap = 0,
+            MainSigMap = (Sig)0x00f7ff3e
+        },
+        AppId = 16,
+        SubAppId = 537401682,
+        AppClientVersion = 0,
+        DeviceBrand = "Apple",
+        DeviceModel = "iPad13,16",
+        OsVersion = "17.7"
+    };
+
+    private static readonly BotAppInfo Harmony = new()
+    {
+        Os = "Harmony",
+        Kernel = "Linux",
+        VendorOs = "HarmonyOS",
+        Qua = "",
+        CurrentVersion = "9.2.71",
+        PtVersion = "9.2.71",
+        SsoVersion = 22,
+        PackageName = "com.tencent.mqq",
+        ApkSignatureMd5 = [],
+        SdkInfo = new WtLoginSdkInfo
+        {
+            SdkBuildTime = 1757058014,
+            SdkVersion = "6.0.0.2589",
+            MiscBitMap = 150470524,
+            SubSigMap = 66560,
+            MainSigMap = (Sig)16724722
+        },
+        AppId = 16,
+        SubAppId = 537390531,
+        AppClientVersion = 0,
+        DeviceBrand = "HUAWEI",
+        DeviceModel = "ALN-AL00",
+        OsVersion = "5.0.0",
+        OsBuild = "5.0.0.123",
+        KernelVersion = "Linux version 5.10.198-ohos",
+        DeviceFingerprint = "ALN-AL00 5.0.0.123(SP8C00E123R4P2)"
+    };
+
     public static readonly Dictionary<Protocols, BotAppInfo> ProtocolToAppInfo = new()
     {
         { Protocols.Windows, Windows },
@@ -180,7 +256,9 @@ public class BotAppInfo
         { Protocols.MacOs, MacOs },
         { Protocols.AndroidPhone, AndroidPhone },
         { Protocols.AndroidPad, AndroidPad },
-        { Protocols.AndroidWatch, AndroidWatch }
+        { Protocols.AndroidWatch, AndroidWatch },
+        { Protocols.IPad, IPad },
+        { Protocols.Harmony, Harmony }
     };
 }
 

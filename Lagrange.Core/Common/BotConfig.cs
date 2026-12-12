@@ -74,8 +74,10 @@ public enum Protocols : byte
     AndroidPhone = 0b00001000,
     AndroidPad   = 0b00010000,
     AndroidWatch = 0b00100000,
+    IPad         = 0b01000000,
+    Harmony      = 0b10000000,
     
     PC           = Windows | MacOs | Linux,
     Android      = AndroidPhone | AndroidPad | AndroidWatch,
-    All          = Windows | MacOs | Linux | AndroidPhone | AndroidPad | AndroidWatch,
+    All          = Windows | MacOs | Linux | AndroidPhone | AndroidPad | AndroidWatch | IPad | Harmony,
 }
