@@ -39,7 +39,7 @@ public class BotAppInfo
 
     public int WtLoginProductType { get; init; }
 
-    // Optional iPad / Harmony native device metadata (model/OS/build/WTLogin/report TLVs).
+    // Optional iPad / Harmony native device metadata (model/OS/build).
     public string? DeviceBrand { get; init; }
 
     public string? DeviceModel { get; init; }
@@ -51,12 +51,6 @@ public class BotAppInfo
     public string? KernelVersion { get; init; }
 
     public string? DeviceFingerprint { get; init; }
-
-    public int WtLoginClientVersion { get; init; }
-
-    public int WtLoginClientType { get; init; }
-
-    public Dictionary<string, string>? ReportTlvs { get; init; }
 
     private static readonly BotAppInfo Linux = new()
     {
@@ -197,7 +191,7 @@ public class BotAppInfo
         Os = "iPadOS",
         Kernel = "iPadOS",
         VendorOs = "iPadOS",
-        Qua = "V1_IPH_SQ_RDM_ASSEMBLY3_9.3.86",
+        Qua = "V1_IPH_SQ_9.3.86_1_APP_A",
         CurrentVersion = "9.3.86",
         PtVersion = "9.3.86",
         SsoVersion = 22,
