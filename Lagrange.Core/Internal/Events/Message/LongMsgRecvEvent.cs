@@ -1,5 +1,5 @@
 using Lagrange.Core.Events;
-using Lagrange.Core.Message;
+using Lagrange.Core.Internal.Packets.Message;
 
 namespace Lagrange.Core.Internal.Events.Message;
 
@@ -10,7 +10,7 @@ internal class LongMsgRecvEventReq(bool isGroup, string resId) : ProtocolEvent
     public string ResId { get; } = resId;
 }
 
-internal class LongMsgRecvEventResp(List<BotMessage> messages) : ProtocolEvent
+internal class LongMsgRecvEventResp(Dictionary<string, List<CommonMessage>> items) : ProtocolEvent
 {
-    public List<BotMessage> Messages { get; } = messages;
+    public IReadOnlyDictionary<string, List<CommonMessage>> Items { get; } = items;
 }

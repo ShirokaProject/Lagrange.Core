@@ -11,6 +11,43 @@ internal class MessagingLogic(BotContext context) : ILogic
 {
     private readonly MessagePacker _packer = new(context);
 
+    // Keep just the most recent package per bot. A nested lookup still works after eviction.
+    private sealed record ForwardPackage(string Id, bool Group, long Created, LongMsgRecvEventResp Response);
+    private volatile ForwardPackage? _lastForward;
+
+    internal async Task<List<BotMessage>> ReadForwardAsync(string id, bool group)
+    {
+        var separator = id.IndexOf(':');
+        var outer = separator > 0 ? id[..separator] : id;
+        var file = separator > 0 ? id[(separator + 1)..] : "MultiMsg";
+        var package = _lastForward;
+        if (package is null || package.Id != outer || package.Group != group ||
+            Environment.TickCount64 - package.Created > 60000)
+        {
+            var response = await context.EventContext.SendEvent<LongMsgRecvEventResp>(new LongMsgRecvEventReq(group, outer));
+            package = new ForwardPackage(outer, group, Environment.TickCount64, response);
+            _lastForward = package;
+        }
+        return await ParseForwardItemAsync(outer, file, package.Response.Items);
+    }
+
+    internal async Task<List<BotMessage>> ParseForwardItemAsync(string outer, string file,
+        IReadOnlyDictionary<string, List<CommonMessage>> items)
+    {
+        if (!items.TryGetValue(file, out var messages))
+            throw new InvalidDataException("Forwarded message item missing from package.");
+        var result = new List<BotMessage>(messages.Count);
+        foreach (var message in messages)
+        {
+            context.MessageOperationCancellation.ThrowIfCancellationRequested();
+            var parsed = await _packer.ParseHistoryAsync(message);
+            foreach (var card in parsed.Entities.OfType<Lagrange.Core.Message.Entities.MultiMsgEntity>())
+                card.ResolveNestedId(outer, items);
+            result.Add(parsed);
+        }
+        return result;
+    }
+
     public Task<BotMessage> Parse(CommonMessage msg) => _packer.Parse(msg);
 
     internal Task<BotMessage> ParsePushAsync(CommonMessage msg) => _packer.ParsePushAsync(msg);
@@ -42,7 +79,7 @@ internal class MessagingLogic(BotContext context) : ILogic
     {
         var result = await context.EventContext.SendEvent<GetGroupMessageEventResp>(new GetGroupMessageEventReq(groupUin, startSequence, endSequence));
         var messages = new List<BotMessage>(result.Chains.Count);
-        foreach (var chain in result.Chains) messages.Add(await Parse(chain));
+        foreach (var chain in result.Chains) messages.Add(await _packer.ParseHistoryAsync(chain));
         return messages;
     }
 
@@ -51,7 +88,7 @@ internal class MessagingLogic(BotContext context) : ILogic
         var peerUid = (await ResolvePrivateMessageContact(peerUin)).Uid;
         var result = await context.EventContext.SendEvent<GetRoamMessageEventResp>(new GetRoamMessageEventReq(peerUid, time, count));
         var messages = new List<BotMessage>(result.Chains.Count);
-        foreach (var chain in result.Chains) messages.Add(await _packer.ParsePrivateHistoryAsync(chain));
+        foreach (var chain in result.Chains) messages.Add(await _packer.ParseHistoryAsync(chain));
         return messages;
     }
 
@@ -59,7 +96,7 @@ internal class MessagingLogic(BotContext context) : ILogic
     {
         var chains = await GetPrivateMessageChains(peerUin, startSequence, endSequence);
         var messages = new List<BotMessage>(chains.Count);
-        foreach (var chain in chains) messages.Add(await _packer.ParsePrivateHistoryAsync(chain));
+        foreach (var chain in chains) messages.Add(await _packer.ParseHistoryAsync(chain));
         return messages;
     }
 

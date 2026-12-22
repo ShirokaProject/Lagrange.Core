@@ -42,7 +42,10 @@ public class LightAppEntity : IMessageEntity
         {
             var payload = ZCompression.ZDecompress(lightApp.BytesData.Span.Slice(1), false);
             string json = Encoding.UTF8.GetString(payload);
-            string? app = JsonNode.Parse(json)?["app"]?.ToString();
+            var root = JsonNode.Parse(json);
+            string? app = root?["app"]?.ToString();
+            if (app == "com.tencent.multimsg" && MultiMsgEntity.ParseForwardApp(root!, target) is { } forward)
+                return forward;
 
             if (app != null)
             {

@@ -80,6 +80,9 @@ public class ImageEntity : RichMediaEntityBase
 
     public override async Task Postprocess(BotContext context, BotMessage message)
     {
+        // Legacy group images carry their download URL directly in CustomFace instead of MsgInfo.
+        if (MsgInfo is null) return;
+
         NTV2RichMediaDownloadEventResp result = message.IsGroup()
             ? await context.EventContext.SendEvent<ImageGroupDownloadEventResp>(new ImageGroupDownloadEventReq(message, this))
             : await context.EventContext.SendEvent<ImageDownloadEventResp>(new ImageDownloadEventReq(message, this));
@@ -142,7 +145,44 @@ public class ImageEntity : RichMediaEntityBase
                 Summary = string.IsNullOrEmpty(msgInfo.ExtBizInfo.Pic.TextSummary) ? "[图片]" : msgInfo.ExtBizInfo.Pic.TextSummary,
             };
         }
+
+        if (target.CustomFace is { } customFace)
+        {
+            // Newer group messages can include CustomFace as a compatibility element before
+            // the authoritative CommonElem. Leave those to the MsgInfo-backed branch above.
+            var index = elements.IndexOf(target);
+            if (index >= 0 && index + 1 < elements.Count &&
+                elements[index + 1].CommonElem is { BusinessType: 20 }) return null;
+
+            var url = ResolveCustomFaceUrl(customFace);
+            return new ImageEntity
+            {
+                FileUuid = !string.IsNullOrWhiteSpace(customFace.FilePath)
+                    ? customFace.FilePath
+                    : customFace.FileId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                FileUrl = url ?? string.Empty,
+                ImageSize = new Vector2(customFace.Width, customFace.Height),
+                SubType = customFace.BizType,
+                Summary = string.IsNullOrWhiteSpace(customFace.PbReserve?.Summary)
+                    ? "[图片]"
+                    : customFace.PbReserve.Summary,
+            };
+        }
         
+        return null;
+    }
+
+    private static string? ResolveCustomFaceUrl(CustomFace customFace)
+    {
+        foreach (var value in new[] { customFace.OrigUrl, customFace.BigUrl, customFace.ThumbUrl })
+        {
+            if (string.IsNullOrWhiteSpace(value)) continue;
+            if (Uri.TryCreate(value, UriKind.Absolute, out var absolute) &&
+                absolute.Scheme is "http" or "https") return absolute.ToString();
+            if (value.StartsWith("//", StringComparison.Ordinal)) return $"https:{value}";
+            if (value.StartsWith('/', StringComparison.Ordinal)) return $"https://gchat.qpic.cn{value}";
+        }
+
         return null;
     }
 }

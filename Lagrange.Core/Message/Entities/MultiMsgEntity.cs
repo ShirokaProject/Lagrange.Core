@@ -5,6 +5,8 @@ using System.Xml;
 using Lagrange.Core.Common.Entity;
 using Lagrange.Core.Exceptions;
 using Lagrange.Core.Internal.Events.Message;
+using Lagrange.Core.Internal.Logic;
+using System.Text;
 using Lagrange.Core.Internal.Packets.Message;
 using Lagrange.Core.Internal.Packets.Service;
 using Lagrange.Core.Utility;
@@ -27,7 +29,7 @@ public class MultiMsgEntity(string? resId, string? fileName = null) : IMessageEn
 
     internal string? FileName { get; private set; } = fileName;
 
-    internal string UniSeq => _uniSeq ??= FileName ?? Guid.NewGuid().ToString("N");
+    internal string UniSeq => _uniSeq ??= FileName ?? Guid.NewGuid().ToString("D");
 
     public MultiMsgEntity(List<BotMessage> messages) : this(default(string))
     {
@@ -53,7 +55,6 @@ public class MultiMsgEntity(string? resId, string? fileName = null) : IMessageEn
         var trace = Activity.Current?.TraceId.ToString() ?? "-";
         var started = Stopwatch.GetTimestamp();
         var images = new HashSet<ImageEntity>(ReferenceEqualityComparer.Instance);
-        var nested = new Dictionary<string, List<BotMessage>>();
         var visited = new HashSet<MultiMsgEntity>(ReferenceEqualityComparer.Instance) { this };
         var pending = new Stack<MultiMsgEntity>();
         pending.Push(this);
@@ -68,8 +69,6 @@ public class MultiMsgEntity(string? resId, string? fileName = null) : IMessageEn
                     switch (entity)
                     {
                         case MultiMsgEntity child when string.IsNullOrEmpty(child.ResId):
-                            child.FileName ??= child.UniSeq;
-                            nested[child.FileName] = child.Messages;
                             if (visited.Add(child)) pending.Push(child);
                             break;
                         case MultiMsgEntity:
@@ -109,13 +108,69 @@ public class MultiMsgEntity(string? resId, string? fileName = null) : IMessageEn
             trace, Messages.Count, images.Count, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
 
         var submitting = Stopwatch.GetTimestamp();
-        var result = await context.EventContext.SendEvent<LongMsgSendEventResp>(
-            new LongMsgSendEventReq(message.Receiver, Messages, nested));
-        if (string.IsNullOrWhiteSpace(result.ResId))
-            throw new OperationException(-1, "QQ did not return a resource ID for the forwarded messages");
-        ResId = result.ResId;
+        await UploadTreeAsync(async (messages, nested) =>
+        {
+            var result = await context.EventContext.SendEvent<LongMsgSendEventResp>(
+                new LongMsgSendEventReq(message.Receiver, messages, nested));
+            return result.ResId;
+        }, token).ConfigureAwait(false);
         context.LogDebug(nameof(MultiMsgEntity), "trace={0} QQ forward accepted elapsed_ms={1:F0}",
             trace, Stopwatch.GetElapsedTime(submitting).TotalMilliseconds);
+    }
+
+    internal async Task UploadTreeAsync(
+        Func<List<BotMessage>, IReadOnlyDictionary<string, List<BotMessage>>, Task<string>> upload,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!string.IsNullOrEmpty(ResId)) return;
+
+        // QQ indexes every descendant by filename in the same transmit package.
+        var nested = new Dictionary<string, List<BotMessage>>(StringComparer.Ordinal);
+        var pending = new Stack<(MultiMsgEntity Entity, bool Expanded)>();
+        var visiting = new HashSet<MultiMsgEntity>(ReferenceEqualityComparer.Instance);
+        pending.Push((this, false));
+        while (pending.Count > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            var (node, expanded) = pending.Pop();
+            if (!string.IsNullOrEmpty(node.ResId)) continue;
+            if (expanded)
+            {
+                visiting.Remove(node);
+                if (node != this) nested.Add(node.UniSeq, node.Messages);
+                continue;
+            }
+            if (!visiting.Add(node))
+                throw new InvalidOperationException("Forwarded messages contain a circular reference.");
+            if (node != this)
+            {
+                node.FileName ??= node.UniSeq;
+                if (nested.TryGetValue(node.FileName, out var existing))
+                {
+                    if (!ReferenceEquals(existing, node.Messages))
+                        throw new InvalidOperationException("Duplicate nested forward filename.");
+                    visiting.Remove(node);
+                    continue;
+                }
+            }
+            pending.Push((node, true));
+            foreach (var child in node.Messages.SelectMany(message => message.Entities).OfType<MultiMsgEntity>())
+                pending.Push((child, false));
+        }
+        var id = await upload(Messages, nested).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(id))
+            throw new OperationException(-1, "QQ did not return a resource ID for the forwarded messages");
+        ResId = id;
+    }
+
+    private string? _alternateFileName;
+
+    internal void ResolveNestedId(string outer, IReadOnlyDictionary<string, List<CommonMessage>> items)
+    {
+        if (!string.IsNullOrEmpty(ResId)) return;
+        if (string.IsNullOrEmpty(FileName) || !items.ContainsKey(FileName)) FileName = _alternateFileName;
+        if (!string.IsNullOrEmpty(FileName) && items.ContainsKey(FileName)) ResId = $"{outer}:{FileName}";
     }
 
     public async Task Postprocess(BotContext context, BotMessage message)
@@ -124,10 +179,9 @@ public class MultiMsgEntity(string? resId, string? fileName = null) : IMessageEn
 
         bool isGroup = message.Contact is BotGroupMember;
 
-        var result = await context.EventContext.SendEvent<LongMsgRecvEventResp>(new LongMsgRecvEventReq(isGroup, ResId));
-
+        var messages = await context.EventContext.GetLogic<MessagingLogic>().ReadForwardAsync(ResId, isGroup);
         Messages.Clear();
-        Messages.AddRange(result.Messages);
+        Messages.AddRange(messages);
     }
     
     string IMessageEntity.ToPreviewString() => Prompt ?? "[聊天记录]";
@@ -138,7 +192,7 @@ public class MultiMsgEntity(string? resId, string? fileName = null) : IMessageEn
         if (string.IsNullOrEmpty(ResId) && string.IsNullOrEmpty(FileName)) return [];
         
         int count = Math.Clamp(Messages.Count, 0, 4);
-        var extra = new JsonObject { { "filename", UniSeq }, { "tsum", count } };
+        var extra = new JsonObject { { "filename", UniSeq }, { "tsum", Messages.Count } };
         var preview = Preview ?? Messages.Take(count)
             .Select(node => $"{node.Contact.Nickname}: {string.Join(' ', node.Entities.Select(entity => entity.ToPreviewString()))}");
         var news = new JsonArray(preview.Select(text => (JsonNode)new JsonObject { { "text", text } }).ToArray());
@@ -201,6 +255,33 @@ public class MultiMsgEntity(string? resId, string? fileName = null) : IMessageEn
 
         string? resId = doc["msg"]?.Attributes["m_resid"]?.Value;
         string? fileName = doc["msg"]?.Attributes["m_fileName"]?.Value;
-        return new MultiMsgEntity(resId, fileName) { _originalCard = target };
+        if (string.IsNullOrEmpty(resId) && !richMsg.BytesMsgResid.IsEmpty)
+            resId = Encoding.UTF8.GetString(richMsg.BytesMsgResid.Span);
+        var titles = doc.SelectNodes("/msg/item/title")!.Cast<XmlNode>().Select(n => n.InnerText).ToArray();
+        return new MultiMsgEntity(resId, fileName)
+        {
+            _originalCard = target, Title = titles.FirstOrDefault(), Preview = titles.Skip(1).ToArray(),
+            Summary = doc.SelectSingleNode("/msg/item/summary")?.InnerText
+        };
+    }
+
+    internal static MultiMsgEntity? ParseForwardApp(JsonNode json, Elem target)
+    {
+        if (json["meta"] is not JsonObject meta || meta["detail"] is not JsonObject detail) return null;
+        var extra = json["extra"];
+        if (extra is JsonValue value && value.TryGetValue<string>(out var encoded))
+        {
+            try { extra = JsonNode.Parse(encoded); }
+            catch (System.Text.Json.JsonException) { extra = null; }
+        }
+        var filename = (extra as JsonObject)?["filename"]?.ToString();
+        var seq = detail["uniseq"]?.ToString();
+        return new MultiMsgEntity(detail["resid"]?.ToString(), string.IsNullOrEmpty(filename) ? seq : filename)
+        {
+            _originalCard = target, _alternateFileName = seq,
+            Title = detail["source"]?.ToString(), Summary = detail["summary"]?.ToString(),
+            Preview = (detail["news"] as JsonArray)?.OfType<JsonObject>()
+                .Select(row => row["text"]?.ToString() ?? "").ToArray()
+        };
     }
 }

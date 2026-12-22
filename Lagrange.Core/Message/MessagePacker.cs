@@ -19,7 +19,7 @@ internal class MessagePacker(BotContext context)
 
     internal Task<BotMessage> ParsePushAsync(CommonMessage msg) => ParseCoreAsync(msg, allowPartialMedia: true);
 
-    internal Task<BotMessage> ParsePrivateHistoryAsync(CommonMessage msg) =>
+    internal Task<BotMessage> ParseHistoryAsync(CommonMessage msg) =>
         ParseCoreAsync(msg, allowPartialMedia: false, expandForwards: false);
 
     private async Task<BotMessage> ParseCoreAsync(CommonMessage msg, bool allowPartialMedia, bool expandForwards = true)
@@ -74,9 +74,12 @@ internal class MessagePacker(BotContext context)
             {
                 foreach (var entity in message.Entities)
                 {
+                    // Dispatch the card immediately. GetForwardedMessagesAsync resolves its
+                    // resource ID on demand without consuming the push's media timeout.
+                    if (entity is MultiMsgEntity) continue;
                     if (deadline.IsCancellationRequested) break;
                     try { await EnrichIncomingEntityAsync(entity, message, deadline.Token); }
-                    catch (Exception exception) when ((entity is RichMediaEntityBase or MultiMsgEntity) &&
+                    catch (Exception exception) when (entity is RichMediaEntityBase &&
                         (exception is LagrangeException || deadline.IsCancellationRequested && exception is OperationCanceledException))
                     {
                         context.LogWarning(nameof(MessagePacker), "Incoming {0} metadata unavailable: {1}",
