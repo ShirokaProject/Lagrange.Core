@@ -33,7 +33,7 @@ internal class ImageDownloadService : OidbService<ImageDownloadEventReq, ImageDo
 
     protected override Task<NTV2RichMediaReq> ProcessRequest(ImageDownloadEventReq request, BotContext context)
     {
-        return Task.FromResult(NTV2RichMedia.BuildDownloadReq(request.Message, request.Entity, new DownloadExt()));
+        return Task.FromResult(NTV2RichMedia.BuildDownloadReq(request.Message, request.Entity, new DownloadExt(), context.Keystore.Uid));
     }
 
     protected override Task<ImageDownloadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
@@ -71,7 +71,7 @@ internal class RecordDownloadService : OidbService<RecordDownloadEventReq, Recor
     
     protected override Task<NTV2RichMediaReq> ProcessRequest(RecordDownloadEventReq request, BotContext context)
     {
-        return Task.FromResult(NTV2RichMedia.BuildDownloadReq(request.Message, request.Entity, new DownloadExt()));
+        return Task.FromResult(NTV2RichMedia.BuildDownloadReq(request.Message, request.Entity, new DownloadExt(), context.Keystore.Uid));
     }
 
     protected override Task<RecordDownloadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)
@@ -109,7 +109,7 @@ internal class VideoDownloadService : OidbService<VideoDownloadEventReq, VideoDo
     
     protected override Task<NTV2RichMediaReq> ProcessRequest(VideoDownloadEventReq request, BotContext context)
     {
-        return Task.FromResult(NTV2RichMedia.BuildDownloadReq(request.Message, request.Entity, new DownloadExt()));
+        return Task.FromResult(NTV2RichMedia.BuildDownloadReq(request.Message, request.Entity, new DownloadExt(), context.Keystore.Uid));
     }
 
     protected override Task<VideoDownloadEventResp> ProcessResponse(NTV2RichMediaResp response, BotContext context)

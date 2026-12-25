@@ -58,16 +58,18 @@ internal class FetchStrangerService : BaseService<FetchStrangerEventReqBase, Fet
                 }),
                 Reserved = 1
             }),
-            FetchStrangerByUidEventReq req => ProtoHelper.Serialize(new Oidb
-            {
-                Command = Command,
-                Service = Service,
-                Body = ProtoHelper.Serialize(new FetchStrangerByUidRequest
+            FetchStrangerByUidEventReq req => string.IsNullOrWhiteSpace(req.Uid)
+                ? throw new ArgumentException("UID must not be empty.", nameof(input))
+                : ProtoHelper.Serialize(new Oidb
                 {
-                    Uid = req.Uid,
-                    Keys = Keys,
-                })
-            }),
+                    Command = Command,
+                    Service = Service,
+                    Body = ProtoHelper.Serialize(new FetchStrangerByUidRequest
+                    {
+                        Uid = req.Uid,
+                        Keys = Keys,
+                    })
+                }),
             _ => throw new NotSupportedException(),
         });
     }
@@ -82,14 +84,19 @@ internal class FetchStrangerService : BaseService<FetchStrangerEventReqBase, Fet
         }
         var response = ProtoHelper.Deserialize<FetchStrangerResponse>(oidb.Body.Span);
 
-        var numbers = response.Body.Properties.NumberProperties.ToDictionary(
-            property => property.Key,
-            property => property.Value
-        );
-        var bytes = response.Body.Properties.BytesProperties.ToDictionary(
-            property => property.Key,
-            property => property.Value
-        );
+        var numbers = new Dictionary<ulong, ulong>();
+        if (response.Body?.Properties?.NumberProperties is { } numberProperties)
+        {
+            foreach (var property in numberProperties)
+                numbers[property.Key] = property.Value;
+        }
+
+        var bytes = new Dictionary<ulong, byte[]>();
+        if (response.Body?.Properties?.BytesProperties is { } bytesProperties)
+        {
+            foreach (var property in bytesProperties)
+                bytes[property.Key] = property.Value;
+        }
 
         // Check exists
         if (!bytes.TryGetValue(20002, out byte[]? nicknameBytes))
@@ -98,26 +105,38 @@ internal class FetchStrangerService : BaseService<FetchStrangerEventReqBase, Fet
         }
 
         // Birthday
-        byte[] birthday = bytes[20031];
-        int year = BinaryPrimitives.ReadUInt16BigEndian(birthday.AsSpan(0, 2));
-        int month = birthday[2];
-        int day = birthday[3];
+        long? birthdayUnix = null;
+        if (bytes.TryGetValue(20031, out byte[]? birthday) && birthday.Length >= 4)
+        {
+            int year = BinaryPrimitives.ReadUInt16BigEndian(birthday.AsSpan(0, 2));
+            int month = birthday[2];
+            int day = birthday[3];
+            if (month is >= 1 and <= 12 && day is >= 1 and <= 31)
+            {
+                int safeYear = year is >= 1 and <= 9999 ? year : 1;
+                if (day <= DateTime.DaysInMonth(safeYear, month))
+                    birthdayUnix = new DateTimeOffset(safeYear, month, day, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+            }
+        }
+
+        string ReadText(ulong key) => bytes.TryGetValue(key, out byte[]? data) ? Encoding.UTF8.GetString(data) : string.Empty;
+        ulong ReadNumber(ulong key, ulong fallback = 0) => numbers.TryGetValue(key, out ulong value) ? value : fallback;
 
         return ValueTask.FromResult(new FetchStrangerEventResp(new BotStranger(
-            response.Body.Uin,
+            response.Body?.Uin ?? 0,
             Encoding.UTF8.GetString(nicknameBytes),
             string.Empty, // Can't not get uid
-            Encoding.UTF8.GetString(bytes[102]),
-            Encoding.UTF8.GetString(bytes[103]),
-            numbers[105],
-            (BotGender)numbers[20009],
-            (long)numbers[20026],
-            month != 0 && day != 0 ? new DateTimeOffset(year != 0 ? year : 1, month, day, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds() : null,
-            numbers[20037],
-            Encoding.UTF8.GetString(bytes[27394]),
-            Encoding.UTF8.GetString(bytes[20003]),
-            Encoding.UTF8.GetString(bytes[20004]),
-            bytes.TryGetValue(200021, out byte[]? value) ? Encoding.UTF8.GetString(value) : null
+            ReadText(102),
+            ReadText(103),
+            ReadNumber(105),
+            (BotGender)ReadNumber(20009, (ulong)BotGender.Unset),
+            (long)ReadNumber(20026),
+            birthdayUnix,
+            ReadNumber(20037),
+            ReadText(27394),
+            ReadText(20003),
+            ReadText(20004),
+            bytes.TryGetValue(20021, out byte[]? school) ? Encoding.UTF8.GetString(school) : null
         )));
     }
 }

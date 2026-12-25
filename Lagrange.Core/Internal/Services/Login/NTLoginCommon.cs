@@ -1,4 +1,5 @@
-﻿using Lagrange.Core.Common;
+﻿using System.Text;
+using Lagrange.Core.Common;
 using Lagrange.Core.Internal.Packets.Login;
 using Lagrange.Core.Utility;
 using Lagrange.Core.Utility.Cryptography;
@@ -153,5 +154,21 @@ internal static class NTLoginCommon
         sigs.A2 = tickets.A2;
         sigs.D2 = tickets.D2;
         sigs.D2Key = tickets.D2Key;
+    }
+
+    public static void SaveAccountInfo(BotContext context, NTLoginAccoutInfo? account)
+    {
+        if (account is null) return;
+        if (!string.IsNullOrEmpty(account.Uid))
+            context.Keystore.Uid = account.Uid;
+        if (account.UserProfile?.NickName is { Length: > 0 } nickBytes)
+        {
+            var nickname = Encoding.UTF8.GetString(nickBytes);
+            if (!string.IsNullOrWhiteSpace(nickname))
+            {
+                var existing = context.Keystore.BotInfo;
+                context.Keystore.BotInfo = new BotInfo(existing?.Age ?? 0, existing?.Gender ?? 0, nickname);
+            }
+        }
     }
 }

@@ -8,13 +8,13 @@ namespace Lagrange.Core.Internal.Packets.Service;
 
 internal static class NTV2RichMedia
 {
-    public static NTV2RichMediaReq BuildDownloadReq(BotMessage @struct, RichMediaEntityBase entity, DownloadExt ext)
+    public static NTV2RichMediaReq BuildDownloadReq(BotMessage @struct, RichMediaEntityBase entity, DownloadExt ext, string? fallbackUid = null)
     {
         if (entity.MsgInfo == null) throw new InvalidOperationException("MsgInfo is null");
 
         return new NTV2RichMediaReq
         {
-            ReqHead = BuildHead(@struct, entity, 200),
+            ReqHead = BuildHead(@struct, entity, 200, fallbackUid),
             Download = new DownloadReq { Node = entity.MsgInfo.MsgInfoBody[0].Index, Download = ext }
         };
     }
@@ -22,13 +22,14 @@ internal static class NTV2RichMedia
     public static NTV2RichMediaReq BuildUploadReq(
         BotMessage @struct,
         RichMediaEntityBase entity, ExtBizInfo ext,
+        string? fallbackUid = null,
         params (uint, RichMediaEntityBase)[] subFileInfos)
     {
         if (entity.Stream == null) throw new InvalidOperationException("Stream is null");
         
         return new NTV2RichMediaReq
         {
-            ReqHead = BuildHead(@struct, entity, 100),
+            ReqHead = BuildHead(@struct, entity, 100, fallbackUid),
             Upload = new UploadReq
             {
                 UploadInfo = 
@@ -55,7 +56,7 @@ internal static class NTV2RichMedia
         };
     }
 
-    private static MultiMediaReqHead BuildHead(BotMessage @struct, RichMediaEntityBase entity, uint cmd)
+    private static MultiMediaReqHead BuildHead(BotMessage @struct, RichMediaEntityBase entity, uint cmd, string? fallbackUid)
     {
         var (request, business) = entity switch
         {
@@ -69,12 +70,12 @@ internal static class NTV2RichMedia
         return new MultiMediaReqHead
         {
             Common = new CommonHead { RequestId = 1, Command = cmd },
-            Scene = BuildSceneInfo(@struct.Contact, request, business),
+            Scene = BuildSceneInfo(@struct.Contact, @struct.Receiver, request, business, fallbackUid),
             Client = new ClientMeta { AgentType = 2 }
         };
     }
     
-    private static SceneInfo BuildSceneInfo(BotContact contact, uint requestType, uint businessType)
+    private static SceneInfo BuildSceneInfo(BotContact contact, BotContact? receiver, uint requestType, uint businessType, string? fallbackUid)
     {
         var sceneInfo = new SceneInfo
         {
@@ -89,8 +90,13 @@ internal static class NTV2RichMedia
         }
         else
         {
+            var targetUid = !string.IsNullOrEmpty(contact.Uid)
+                ? contact.Uid
+                : !string.IsNullOrEmpty(receiver?.Uid)
+                    ? receiver.Uid
+                    : fallbackUid ?? string.Empty;
             sceneInfo.SceneType = 1;
-            sceneInfo.C2C = new C2CUserInfo { TargetUid = contact.Uid, AccountType = 2 };
+            sceneInfo.C2C = new C2CUserInfo { TargetUid = targetUid, AccountType = 2 };
         }
         return sceneInfo;
     }

@@ -22,7 +22,7 @@ internal class NewDeviceLoginService : BaseService<NewDeviceLoginEventReq, NewDe
         var state = NTLoginCommon.Decode<NTLoginPasswordLoginNewDeviceRspBody>(context, input, out var info, out var resp);
         if (state == NTLoginRetCode.LOGIN_SUCCESS && resp is not null)
         {
-            if (!string.IsNullOrEmpty(resp.Account?.Uid)) context.Keystore.Uid = resp.Account.Uid;
+            NTLoginCommon.SaveAccountInfo(context, resp.Account);
             NTLoginCommon.SaveTicket(context, resp.Tickets);
         }
     
@@ -49,7 +49,11 @@ internal class NewDeviceLoginAndroidService : BaseService<NewDeviceLoginEventReq
     protected override ValueTask<NewDeviceLoginEventResp> Parse(ReadOnlyMemory<byte> input, BotContext context)
     {
         var state = NTLoginCommon.DecodeAndroid<NTLoginPasswordLoginNewDeviceRspBody>(context, input, out var info, out var resp);
-        if (state == NTLoginRetCode.LOGIN_SUCCESS) NTLoginCommon.SaveTicket(context, resp.Tickets);
+        if (state == NTLoginRetCode.LOGIN_SUCCESS && resp is not null)
+        {
+            NTLoginCommon.SaveAccountInfo(context, resp.Account);
+            NTLoginCommon.SaveTicket(context, resp.Tickets);
+        }
     
         return new ValueTask<NewDeviceLoginEventResp>(state switch
         {

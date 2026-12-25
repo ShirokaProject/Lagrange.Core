@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Lagrange.Core.Common;
 using Lagrange.Core.Common.Entity;
+using Lagrange.Core.Exceptions;
 using Lagrange.Core.Internal.Events.System;
 using Lagrange.Core.Internal.Packets.Service;
 
@@ -111,8 +112,24 @@ internal class CacheContext(BotContext context)
         {
             if (_strangersWithUin.TryGetValue(uin, out var stranger)) return stranger;
 
+            var uid = uin == context.BotUin ? context.Keystore.Uid : ResolveCachedUid(uin);
+            if (!string.IsNullOrEmpty(uid))
+            {
+                try
+                {
+                    stranger = await FetchStranger(uid);
+                    _strangersWithUin.TryAdd(uin, stranger);
+                    _strangersWithUid.TryAdd(uid, stranger);
+                    return stranger;
+                }
+                catch (OperationException)
+                {
+                    // Fall back to UIN lookup when cached UID is rejected.
+                }
+            }
+
             stranger = await FetchStranger(uin);
-            _strangersWithUin.Add(uin, stranger);
+            _strangersWithUin.TryAdd(uin, stranger);
 
             return stranger;
         }
@@ -135,10 +152,12 @@ internal class CacheContext(BotContext context)
         finally { _strangersLock.Release(); }
     }
 
-    public string? ResolveCachedUid(long uin) => _uinToUid.GetValueOrDefault(uin);
+    public string? ResolveCachedUid(long uin) =>
+        _uinToUid.TryGetValue(uin, out var uid) && !string.IsNullOrEmpty(uid) ? uid : null;
 
     public long ResolveUin(string uid)
     {
+        if (string.IsNullOrWhiteSpace(uid)) return 0;
         if (_uidToUin.TryGetValue(uid, out long value)) return value;
 
         long uin = _uinToUid.FirstOrDefault(kvp => kvp.Value == uid).Key;
@@ -171,7 +190,8 @@ internal class CacheContext(BotContext context)
             category.CategoryMemberCount,
             category.CatogorySortId
         );
-        foreach (var friend in friends) _uinToUid[friend.Uin] = friend.Uid;
+        foreach (var friend in friends)
+            if (!string.IsNullOrEmpty(friend.Uid)) _uinToUid[friend.Uin] = friend.Uid;
         return [..friends.Select(f => {
             var profile = f.SubBiz?.GetValueOrDefault(1);
             var text = profile?.Data;
@@ -205,7 +225,8 @@ internal class CacheContext(BotContext context)
             cookie = result.Cookie;
 
             members.AddRange(result.GroupMembers);
-            foreach (var member in result.GroupMembers) _uinToUid[member.Uin] = member.Uid;
+            foreach (var member in result.GroupMembers)
+                if (!string.IsNullOrEmpty(member.Uid)) _uinToUid[member.Uin] = member.Uid;
         } while (cookie != null);
 
         return members;

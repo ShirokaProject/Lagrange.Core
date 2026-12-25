@@ -90,13 +90,14 @@ internal class OperationLogic(BotContext context) : ILogic
 
     public async Task<bool> MuteGroupMember(long groupUin, long targetUin, uint duration)
     {
-        if (context.CacheContext.ResolveCachedUid(targetUin) is not { } uid)
+        var uid = context.CacheContext.ResolveCachedUid(targetUin);
+        if (string.IsNullOrEmpty(uid))
         {
             await context.CacheContext.GetMemberList(groupUin, true);
             uid = context.CacheContext.ResolveCachedUid(targetUin);
         }
 
-        if (uid == null) return false;
+        if (string.IsNullOrEmpty(uid)) return false;
 
         await context.EventContext.SendEvent<GroupMuteMemberEventResp>(new GroupMuteMemberEventReq(groupUin, uid, duration));
         return true;
@@ -116,33 +117,38 @@ internal class OperationLogic(BotContext context) : ILogic
 
     public async Task GroupSetSpecialTitle(long groupUin, long targetUin, string title)
     {
-        if (context.CacheContext.ResolveCachedUid(targetUin) is not { } uid)
+        var uid = context.CacheContext.ResolveCachedUid(targetUin);
+        if (string.IsNullOrEmpty(uid))
         {
             await context.CacheContext.GetMemberList(groupUin, true);
-            uid = context.CacheContext.ResolveCachedUid(targetUin) ?? throw new InvalidTargetException(targetUin);
+            uid = context.CacheContext.ResolveCachedUid(targetUin);
         }
+        if (string.IsNullOrEmpty(uid)) throw new InvalidTargetException(targetUin);
         await context.EventContext.SendEvent<GroupSetSpecialTitleEventResp>(new GroupSetSpecialTitleEventReq(groupUin, uid, title));
     }
 
     public async Task GroupMemberRename(long groupUin, long targetUin, string name)
     {
-        if (context.CacheContext.ResolveCachedUid(targetUin) is not { } uid)
+        var uid = context.CacheContext.ResolveCachedUid(targetUin);
+        if (string.IsNullOrEmpty(uid))
         {
             await context.CacheContext.GetMemberList(groupUin, true);
-            uid = context.CacheContext.ResolveCachedUid(targetUin) ?? throw new InvalidTargetException(targetUin);
+            uid = context.CacheContext.ResolveCachedUid(targetUin);
         }
+        if (string.IsNullOrEmpty(uid)) throw new InvalidTargetException(targetUin);
         await context.EventContext.SendEvent<GroupMemberRenameEventResp>(new GroupMemberRenameEventReq(groupUin, uid, name));
     }
 
     public async Task<bool> KickGroupMember(long groupUin, long targetUin, bool rejectAddRequest, string reason)
     {
-        if (context.CacheContext.ResolveCachedUid(targetUin) is not { } uid)
+        var uid = context.CacheContext.ResolveCachedUid(targetUin);
+        if (string.IsNullOrEmpty(uid))
         {
             await context.CacheContext.GetMemberList(groupUin, true);
             uid = context.CacheContext.ResolveCachedUid(targetUin);
         }
 
-        if (uid == null) return false;
+        if (string.IsNullOrEmpty(uid)) return false;
 
         var response = await context.EventContext.SendEvent<GroupKickMemberEventResp>(new GroupKickMemberEventReq(groupUin, uid, rejectAddRequest, reason));
 
@@ -463,9 +469,23 @@ internal class OperationLogic(BotContext context) : ILogic
         return response.Requests;
     }
 
-    public async Task<BotStranger> FetchStranger(long uid)
+    public async Task<BotStranger> FetchStranger(long uin)
     {
-        var req = new FetchStrangerByUinEventReq(uid);
+        var uid = uin == context.BotUin ? context.Keystore.Uid : context.CacheContext.ResolveCachedUid(uin);
+        if (!string.IsNullOrEmpty(uid))
+        {
+            try
+            {
+                var byUid = await context.EventContext.SendEvent<FetchStrangerEventResp>(new FetchStrangerByUidEventReq(uid));
+                return byUid.Stranger;
+            }
+            catch (OperationException)
+            {
+                // Fall back to UIN query if the cached UID is rejected.
+            }
+        }
+
+        var req = new FetchStrangerByUinEventReq(uin);
         var resp = await context.EventContext.SendEvent<FetchStrangerEventResp>(req);
         return resp.Stranger;
     }
@@ -544,7 +564,7 @@ internal class OperationLogic(BotContext context) : ILogic
         {
             // Record
             1402 => await context.EventContext.SendEvent<RecordDownloadEventResp>(new RecordDownloadEventReq(
-                CreateFakeFriendMessage(context.BotUin),
+                CreateFakeFriendMessage(context.BotUin, context.Keystore.Uid),
                 CreateFakeEntity<RecordEntity>(uuid, ttl)
             )),
             1403 => await context.EventContext.SendEvent<RecordGroupDownloadEventResp>(new RecordGroupDownloadEventReq(
@@ -553,7 +573,7 @@ internal class OperationLogic(BotContext context) : ILogic
             )),
             // Video
             1413 => await context.EventContext.SendEvent<VideoDownloadEventResp>(new VideoDownloadEventReq(
-                CreateFakeFriendMessage(context.BotUin),
+                CreateFakeFriendMessage(context.BotUin, context.Keystore.Uid),
                 CreateFakeEntity<VideoEntity>(uuid, ttl)
             )),
             1415 => await context.EventContext.SendEvent<VideoGroupDownloadEventResp>(new VideoGroupDownloadEventReq(
@@ -562,7 +582,7 @@ internal class OperationLogic(BotContext context) : ILogic
             )),
             // Image
             1406 => await context.EventContext.SendEvent<ImageDownloadEventResp>(new ImageDownloadEventReq(
-                CreateFakeFriendMessage(context.BotUin),
+                CreateFakeFriendMessage(context.BotUin, context.Keystore.Uid),
                 CreateFakeEntity<ImageEntity>(uuid, ttl)
             )),
             1407 => await context.EventContext.SendEvent<ImageGroupDownloadEventResp>(new ImageGroupDownloadEventReq(
@@ -574,7 +594,11 @@ internal class OperationLogic(BotContext context) : ILogic
 
         return response.Url;
 
-        static BotMessage CreateFakeFriendMessage(long uin) => BotMessage.CreateCustomFriend(uin, string.Empty, uin, string.Empty, DateTimeOffset.Now.ToUnixTimeSeconds(), []);
+        static BotMessage CreateFakeFriendMessage(long uin, string? uid)
+        {
+            var friend = new BotFriend(uin, string.Empty, uid ?? string.Empty, string.Empty, string.Empty, string.Empty, null!);
+            return new BotMessage([], friend, friend, DateTimeOffset.Now.ToUnixTimeSeconds());
+        }
         static BotMessage CreateFakeGroupMessage(long uin) => BotMessage.CreateCustomGroup(uin, 0, string.Empty, DateTimeOffset.Now.ToUnixTimeSeconds(), []);
         static RichMediaEntityBase CreateFakeEntity<T>(string fileUuid, uint ttl) where T : RichMediaEntityBase, new()
         {
