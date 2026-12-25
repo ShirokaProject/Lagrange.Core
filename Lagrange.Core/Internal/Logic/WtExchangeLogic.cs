@@ -26,7 +26,6 @@ internal class WtExchangeLogic : ILogic, IDisposable
     private const string HeartBeatTag = "HeartBeat";
     private const string SsoHeartBeatTag = "SsoHeartBeat";
     private const string ExchangeEmpTag = "ExchangeEmp";
-    private const string NewDeviceTag = "NewDevice";
 
     private readonly BotContext _context;
 
@@ -36,8 +35,6 @@ internal class WtExchangeLogic : ILogic, IDisposable
     private readonly CancellationTokenSource _qrLifetime = new();
 
     private readonly ConcurrentDictionary<string, Timer> _timers = new();
-
-    private TaskCompletionSource<bool>? _transEmpSource;
 
     private TaskCompletionSource<(string, string)>? _captchaSource;
 
@@ -90,7 +87,6 @@ internal class WtExchangeLogic : ILogic, IDisposable
 
         using var registration = token.UnsafeRegister(_ =>
         {
-            _transEmpSource?.TrySetCanceled();
             _captchaSource?.TrySetCanceled();
             _smsSource?.TrySetCanceled();
         }, null);
@@ -362,17 +358,58 @@ internal class WtExchangeLogic : ILogic, IDisposable
                                     : _context.AppInfo.Os,
                                 StrDevName = _context.Keystore.DeviceName
                             });
-                            var response = await (_client ??= new HttpClient()).PostAsync(interfaceUrl, new StringContent(request, Encoding.UTF8, "application/json"));
-                            var json = JsonHelper.Deserialize<NTNewDeviceQrCodeResponse>(await response.Content.ReadAsStringAsync()) ?? throw new InvalidOperationException();
-                            _context.EventInvoker.PostEvent(new BotNewDeviceVerifyEvent(json.StrUrl));
+                            var httpClient = _client ??= new HttpClient();
+                            var ct = _token ?? default;
+                            using (var response = await httpClient.PostAsync(interfaceUrl, new StringContent(request, Encoding.UTF8, "application/json"), ct))
+                            {
+                                var json = JsonHelper.Deserialize<NTNewDeviceQrCodeResponse>(await response.Content.ReadAsStringAsync(ct));
+                                if (json is null || json.ActionStatus != "OK" || string.IsNullOrEmpty(json.StrUrl))
+                                {
+                                    var errCode = json?.ErrorCode ?? -1;
+                                    var errInfo = json?.ErrorInfo ?? json?.ActionStatus ?? "Failed to request new device verification URL";
+                                    _context.LogError(Tag, "New device verification init failed: {0} | Message: {1}", null, errCode, errInfo);
+                                    _context.EventInvoker.PostEvent(new BotLoginEvent((int)errCode, ("NewDeviceVerify", errInfo)));
+                                    return false;
+                                }
 
-                            string url = HttpUtility.ParseQueryString(json.StrUrl.Split("?")[1])["str_url"] ?? throw new InvalidOperationException();
-                            request = JsonHelper.Serialize(new NTNewDeviceQrCodeQuery { Uint32Flag = 0, Token = Convert.ToBase64String(Encoding.UTF8.GetBytes(url.Replace('*', '+').Replace('-', '/').Replace("==", ""))) });
+                                _context.EventInvoker.PostEvent(new BotNewDeviceVerifyEvent(json.StrUrl));
 
-                            _timers[NewDeviceTag] = new Timer(OnNewDevice, (interfaceUrl, request), 0, 2000);
-                            _transEmpSource = new TaskCompletionSource<bool>();
-                            if (await _transEmpSource.Task) return await Online();
-                            break;
+                                var queryIndex = json.StrUrl.IndexOf('?');
+                                string url = queryIndex >= 0
+                                    ? HttpUtility.ParseQueryString(json.StrUrl[(queryIndex + 1)..])["str_url"] ?? throw new InvalidOperationException("New device verification URL has no str_url")
+                                    : throw new InvalidOperationException("New device verification URL has no query string");
+                                request = JsonHelper.Serialize(new NTNewDeviceQrCodeQuery { Uint32Flag = 0, Token = Convert.ToBase64String(Encoding.UTF8.GetBytes(url.Replace('*', '+').Replace('-', '/').Replace("==", ""))) });
+                            }
+
+                            var verified = await NewDeviceVerifyFlow.Run(
+                                async pollToken =>
+                                {
+                                    using var pollResponse = await httpClient.PostAsync(interfaceUrl, new StringContent(request, Encoding.UTF8, "application/json"), pollToken);
+                                    if (!pollResponse.IsSuccessStatusCode) return null;
+                                    return JsonHelper.Deserialize<NTNewDeviceQrCodeResponse>(await pollResponse.Content.ReadAsStringAsync(pollToken));
+                                },
+                                async (succToken, confirmToken) =>
+                                {
+                                    var sig = Encoding.UTF8.GetBytes(succToken);
+                                    var loginResult = await _context.EventContext.SendEvent<NewDeviceLoginEventResp>(new NewDeviceLoginEventReq(sig)).AsTask().WaitAsync(confirmToken);
+                                    _context.EventInvoker.PostEvent(new BotLoginEvent((int)loginResult.State, loginResult.Tips));
+
+                                    if (loginResult.State == NTLoginRetCode.LOGIN_SUCCESS)
+                                    {
+                                        _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
+                                        return true;
+                                    }
+
+                                    _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, loginResult.State, loginResult.Tips);
+                                    return false;
+                                },
+                                (errCode, errInfo) =>
+                                {
+                                    _context.LogError(Tag, "New device verification failed: {0} | Message: {1}", null, errCode, errInfo);
+                                    _context.EventInvoker.PostEvent(new BotLoginEvent((int)errCode, ("NewDeviceVerify", errInfo)));
+                                },
+                                ct);
+                            return verified && await Online();
                         default:
                             _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.State, result.Tips);
                             _context.EventInvoker.PostEvent(new BotLoginEvent((int)result.State, result.Tips));
@@ -578,37 +615,6 @@ internal class WtExchangeLogic : ILogic, IDisposable
         _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
     }
 
-    private void OnNewDevice(object? state) => Task.Run(async () =>
-    {
-        if (_client == null || _transEmpSource == null) throw new InvalidOperationException("Can not find client");
-
-        var (url, payload) = (ValueTuple<string, string>)(state ?? throw new InvalidOperationException());
-        var response = await _client.PostAsync(url, new StringContent(payload, Encoding.UTF8, "application/json"));
-        var json = JsonHelper.Deserialize<NTNewDeviceQrCodeResponse>(await response.Content.ReadAsStringAsync());
-        if (json == null) return;
-
-        if (json.ActionStatus == "OK" && string.IsNullOrEmpty(json.StrNtSuccToken))
-        {
-            _timers[NewDeviceTag].Change(Timeout.Infinite, Timeout.Infinite);
-
-            var sig = Encoding.UTF8.GetBytes(json.StrNtSuccToken);
-            var result = await _context.EventContext.SendEvent<NewDeviceLoginEventResp>(new NewDeviceLoginEventReq(sig));
-
-            _context.EventInvoker.PostEvent(new BotLoginEvent((int)result.State, result.Tips));
-
-            if (result.State == NTLoginRetCode.LOGIN_SUCCESS)
-            {
-                _context.EventInvoker.PostEvent(new BotRefreshKeystoreEvent(_context.Keystore));
-                _transEmpSource.TrySetResult(true);
-            }
-            else
-            {
-                _context.LogError(Tag, "Login failed: {0} | Message: {1}", null, result.State, result.Tips);
-                _transEmpSource.TrySetResult(false);
-            }
-        }
-    });
-
     private static readonly Dictionary<ushort, Action<byte[], BotContext>> WLoginSigDelegates = new()
     {
         { 0x103, (value, context) => context.Keystore.WLoginSigs.StWeb = value },
@@ -671,7 +677,6 @@ internal class WtExchangeLogic : ILogic, IDisposable
     public void Dispose()
     {
         _qrLifetime.Cancel();
-        _transEmpSource?.TrySetCanceled();
         _captchaSource?.TrySetCanceled();
         _smsSource?.TrySetCanceled();
 
